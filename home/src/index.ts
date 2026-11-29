@@ -6,6 +6,7 @@ import { addAway, alarmDevices, alarms, alarmsSince, aways, clearOverride, clear
 import { config, layout, LOAD_KINDS, saveLayout, type Load } from "./config.ts";
 import { registerMcp } from "./mcp.ts";
 import { setRecording, startFrigate } from "./frigate.ts";
+import { startPersonLights } from "./personlights.ts";
 import { climateDevices, rainReadings, readings, startClimate } from "./climate.ts";
 
 const app = Fastify({ logger: { level: "info" } });
@@ -311,6 +312,7 @@ registerMcp(app);
 start(app.log);
 startFrigate(app.log);
 startClimate(app.log);
+startPersonLights(app.log);
 // Frigate records only while the alarm is armed
 setRecording(status().armed);
 onAlarm((s) => setRecording(s.armed));

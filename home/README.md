@@ -39,7 +39,7 @@ Door and window sensors (Zigbee contact or vibration sensors, once Zigbee2MQTT r
 | Ground | `door-front`, `door-living-1..2` (sliding, one per panel), `door-kitchen` (side) | `win-living-1..3`, `win-dining-1..3`, `win-work-1..2`, `win-kitchen-1..3` |
 | Upper | `door-upper-living-1..2` (sliding, one per panel), `door-bed1`, `door-bed2` (to the corridor) | `win-master-front-1..3`, `win-master-side-1..2`, `win-bed1-1..2`, `win-bed2-1..2` |
 
-Panels count from the lower x (west) or lower z (front) end of the window. Each opening has a small sensor mark on its head: grey with no sensor, green closed, orange open (the whole opening is tinted then too, and gets a bubble).
+Panels count from the lower x (west) or lower z (front) end of the window. The front door's leaves and the bedroom 1 and 2 corridor doors swing open in the 3D house while their sensor reads open. Each opening has a small sensor mark on its head: grey with no sensor, green closed, orange open (the whole opening is tinted then too, and gets a bubble).
 
 ## Lights and fans
 
@@ -63,6 +63,8 @@ A `fan` entity is assigned the same way (its object id, e.g. `living_room_fan` o
 In the 3D house, a room with a light gets a ceiling lamp that's lit while the light is on; a room with a fan gets a ceiling fan that spins while it runs (still, with an orange ring under the hub, under reduced motion). A room with a presence sensor and no light assigned keeps its lamp for presence; with a light assigned, presence shows only as the warm floor.
 
 A room glows warm while any online presence sensor in it reads occupied; an offline board's last reading is never counted. A device that isn't placed (or names a room that doesn't exist) is listed under **Not placed** in the side panel. Restart after editing.
+
+**Lights on when someone is seen.** When a Frigate camera's Person sensor goes from clear to someone in view (armed or not), `src/personlights.ts` turns on every light assigned to the porch, living room, lobby and dining room that is off. It only acts on that change, so a light turned off by hand stays off while the person is still in view, and nothing is turned off afterwards. Change the rooms with `PERSON_LIGHT_ROOMS` (comma-separated room ids, default `porch,living,lobby,dining`).
 
 ## Alarm
 
