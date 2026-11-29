@@ -279,10 +279,10 @@ app.get<{ Params: { id: number } }>(
   async (req) => events(req.params.id),
 );
 
-/** Devices with temperature/humidity history (see climate.ts). */
+/** Devices with temperature, humidity, CO2 or light history (see climate.ts). */
 app.get("/api/climate", async () => climateDevices());
 
-/** One device's temperature and humidity over the last `hours` (default 24), averaged so there are at most ~720 points. */
+/** One device's temperature, humidity, CO2 and light over the last `hours` (default 24), averaged so there are at most ~720 points. */
 app.get<{ Params: { device: string }; Querystring: { hours?: number } }>(
   "/api/climate/:device",
   { schema: { querystring: { type: "object", properties: { hours: { type: "integer", minimum: 1, maximum: 24 * 366 } } } } },
