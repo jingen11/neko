@@ -1,11 +1,13 @@
+import { status } from "./alarm.ts";
 import { command, device, snapshot, subscribe } from "./broker.ts";
 import { isCamera } from "./frigate.ts";
 
 /**
- * When a camera starts seeing someone, turn on the lights in these rooms. Which switches those are comes from
+ * While the alarm is armed, when a camera starts seeing someone, turn on the lights in these rooms. Which switches those are comes from
  * the lights assigned on the Devices tab (layout.json `loads` of kind "light"): a load's own room, else its
  * switch's. Only lights that are off are switched, and only on the change from nobody to somebody, so a light
  * turned off by hand stays off while the person is still in view. Nothing is turned off afterwards.
+ * Disarmed, nothing happens: the camera is in the living room, so otherwise anyone walking in would do it.
  *
  * Rooms: PERSON_LIGHT_ROOMS (comma-separated room ids), default porch, living room, lobby and dining room.
  */
@@ -34,6 +36,7 @@ export function startPersonLights(log: { info: (m: string) => void; warn: (m: st
     seen.set(e.id, on);
     // a retained state from before we connected (at null) is not someone arriving now
     if (!on || was === true || e.at === null) return;
+    if (!status().armed) return;
     const off = lights().filter((id) => snapshot().entities.find((x) => x.id === id)?.value !== true);
     log.info(`person on ${device(e.device)?.label ?? e.device}: lights on (${off.length ? off.join(", ") : "all already on"})`);
     for (const id of off)

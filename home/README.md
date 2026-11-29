@@ -64,7 +64,7 @@ In the 3D house, a room with a light gets a ceiling lamp that's lit while the li
 
 A room glows warm while any online presence sensor in it reads occupied; an offline board's last reading is never counted. A device that isn't placed (or names a room that doesn't exist) is listed under **Not placed** in the side panel. Restart after editing.
 
-**Lights on when someone is seen.** When a Frigate camera's Person sensor goes from clear to someone in view (armed or not), `src/personlights.ts` turns on every light assigned to the porch, living room, lobby and dining room that is off. It only acts on that change, so a light turned off by hand stays off while the person is still in view, and nothing is turned off afterwards. Change the rooms with `PERSON_LIGHT_ROOMS` (comma-separated room ids, default `porch,living,lobby,dining`).
+**Lights on when someone is seen.** When a Frigate camera's Person sensor goes from clear to someone in view while the alarm is armed, `src/personlights.ts` turns on every light assigned to the porch, living room, lobby and dining room that is off. It only acts on that change, so a light turned off by hand stays off while the person is still in view, and nothing is turned off afterwards. Change the rooms with `PERSON_LIGHT_ROOMS` (comma-separated room ids, default `porch,living,lobby,dining`).
 
 ## Alarm
 
