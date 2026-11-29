@@ -1113,9 +1113,11 @@ const clim={hours:24,data:new Map(),rain:null,loading:false};
 try{const h=Number(localStorage.getItem('climate-hours'));if(CLIM_RANGES[h])clim.hours=h;}catch{}
 /** the rain sensors' raining-or-not flags (Zigbee2MQTT's `rain` binary sensor), live */
 const rainEntities=()=>[...live.entities.values()].filter(e=>e.component==='binary_sensor'&&!e.diagnostic&&(e.id.endsWith('/rain')||/^rain$/i.test(e.name||'')));
-/** devices with a (non-diagnostic) temperature or humidity sensor, live */
+/** the device classes the Climate tab charts (recorded by climate.ts) */
+const CLIM_CLASSES=new Set(['temperature','humidity','carbon_dioxide','illuminance']);
+/** devices with a (non-diagnostic) temperature, humidity, CO2 or light sensor, live */
 function climateDevices(){
-  const ids=new Set([...live.entities.values()].filter(e=>!e.diagnostic&&(e.deviceClass==='temperature'||e.deviceClass==='humidity')).map(e=>e.device));
+  const ids=new Set([...live.entities.values()].filter(e=>!e.diagnostic&&CLIM_CLASSES.has(e.deviceClass)).map(e=>e.device));
   return [...ids].map(id=>live.devices.get(id)).filter(Boolean);
 }
 async function loadClimate(){
@@ -1134,7 +1136,10 @@ async function loadClimate(){
 setInterval(()=>{if(page==='climate'&&!document.hidden)loadClimate();},60_000);
 const CW=340,CH=118,CL=34,CR=8,CT=8,CB=20; // chart box and its margins (viewBox units)
 function climTicks(lo,hi){
-  const span=hi-lo||1, step=[.5,1,2,5,10,20].find(s=>span/s<=4)||50;
+  // the smallest of .5, 1, 2, 5, 10, 20, 50, 100 … giving at most 4 steps (CO2 and light span hundreds or thousands)
+  const span=hi-lo||1, steps=[.5];
+  for(let m=1;m<=1e6;m*=10)steps.push(m,2*m,5*m);
+  const step=steps.find(s=>span/s<=4);
   const a=Math.floor(lo/step)*step,b=Math.ceil(hi/step)*step,t=[];
   for(let v=a;v<=b+1e-9;v+=step)t.push(+v.toFixed(2));
   return t;
@@ -1156,7 +1161,7 @@ function climChart(id,key,label,unit,color,items,from,to){
   const head=`<div class="clim-head"><span class="label">${label}</span>`;
   if(!pts.length)return `<div class="clim">${head}</div><p class="note">No readings yet. One is saved each minute.</p></div>`;
   const vals=pts.map(r=>r[key]),lo=Math.min(...vals),hi=Math.max(...vals),pad=Math.max(.5,(hi-lo)*.1);
-  const ticks=climTicks(lo-pad,hi+pad),y0=ticks[0],y1=ticks.at(-1);
+  const ticks=climTicks(lo>=0?Math.max(0,lo-pad):lo-pad,hi+pad),y0=ticks[0],y1=ticks.at(-1); // no axis below 0 for readings that can't be (light at night)
   const X=t=>CL+(t-from)/(to-from)*(CW-CL-CR), Y=v=>CT+(1-(v-y0)/(y1-y0))*(CH-CT-CB);
   // break the line where readings are missing for more than 3 buckets (sensor offline, server down)
   const gap=(to-from)/720*3+60_000*2;
@@ -1172,35 +1177,41 @@ function climChart(id,key,label,unit,color,items,from,to){
     <div class="clim-plot" data-clim="${esc(id)}" data-key="${key}" data-unit="${esc(unit)}" data-from="${from}" data-to="${to}" data-y0="${y0}" data-y1="${y1}">
     <svg viewBox="0 0 ${CW} ${CH}" role="img" aria-label="${esc(label)} over the last ${CLIM_RANGES[clim.hours]}: from ${fmt1(lo)} to ${fmt1(hi)} ${esc(unit)}, now ${fmt1(last[key])} ${esc(unit)}${rain.length?`; rained in ${rain.length} spell${rain.length>1?'s':''}`:''}">
       ${rainBands}
-      ${ticks.map(v=>`<line class="clim-grid" x1="${CL}" x2="${CW-CR}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}"/><text class="clim-ax" x="${CL-6}" y="${(Y(v)+3.5).toFixed(1)}" text-anchor="end">${fmt1(v)}</text>`).join('')}
+      ${ticks.map(v=>`<line class="clim-grid" x1="${CL}" x2="${CW-CR}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}"/><text class="clim-ax" x="${CL-6}" y="${(Y(v)+3.5).toFixed(1)}" text-anchor="end">${fmtAx(v)}</text>`).join('')}
       ${xs.map((t,i)=>`<text class="clim-ax" x="${X(t).toFixed(1)}" y="${CH-4}" text-anchor="${['start','middle','end'][i]}">${fmtT(t)}</text>`).join('')}
       <path d="${d}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
       <circle cx="${X(last.at).toFixed(1)}" cy="${Y(last[key]).toFixed(1)}" r="4" fill="${color}" stroke="#fff" stroke-width="2"/>
       <g class="clim-hover" hidden><line y1="${CT}" y2="${CH-CB}" stroke="var(--muted)" stroke-width="1" stroke-dasharray="2 3"/><circle r="4" fill="${color}" stroke="#fff" stroke-width="2"/></g>
     </svg><div class="clim-tip mono" hidden></div></div></div>`;
 }
-const fmt1=v=>(Math.round(v*10)/10).toFixed(1);
+/** one decimal for temperature and humidity; whole numbers from 100 up (CO2 ppm, lux) */
+const fmt1=v=>Math.abs(v)>=100?String(Math.round(v)):(Math.round(v*10)/10).toFixed(1);
+/** axis labels: like fmt1, but 0 plain (next to 500, 1000) and 10000 and up as 10k so they fit the margin */
+const fmtAx=v=>v===0?'0':Math.abs(v)>=10000?`${+(v/1000).toFixed(1)}k`:fmt1(v);
 /** the Climate tab: one card per sensor, under one time-range switch */
 function climateHtml(){
   const ds=climateDevices();
-  const head=headHtml('Climate','Temperature, humidity and rain');
-  if(!ds.length)return `${head}<p class="empty">${live.everConnected?'No temperature or humidity sensor yet. Pair one in Zigbee2MQTT and it shows up here.':'Connecting…'}</p>`;
+  const head=headHtml('Climate','Temperature, humidity, CO₂, light and rain');
+  if(!ds.length)return `${head}<p class="empty">${live.everConnected?'No temperature, humidity, CO₂ or light sensor yet. Pair one in Zigbee2MQTT and it shows up here.':'Connecting…'}</p>`;
   if(!clim.loading&&ds.some(d=>clim.data.get(d.id)?.hours!==clim.hours))setTimeout(loadClimate);
   const to=Date.now(),from=to-clim.hours*3_600_000;
   return `${head}
     <div class="tabs clim-tabs" role="group" aria-label="Time range">${Object.entries(CLIM_RANGES).map(([k,n])=>`<button data-crange="${k}" aria-pressed="${Number(k)===clim.hours}">${n}</button>`).join('')}</div>
     ${ds.map(d=>{
-    const es=entitiesOf(d.id),t=es.find(e=>e.deviceClass==='temperature'&&!e.diagnostic),h=es.find(e=>e.deviceClass==='humidity'&&!e.diagnostic);
+    const es=entitiesOf(d.id),of=c=>es.find(e=>e.deviceClass===c&&!e.diagnostic);
+    const t=of('temperature'),h=of('humidity'),co2=of('carbon_dioxide'),lux=of('illuminance');
     const items=clim.data.get(d.id)?.hours===clim.hours?clim.data.get(d.id).items:[];
     const room=ROOM_BY_ID[d.room]?.name;
     const rainNow=rainEntities().filter(e=>live.devices.get(e.device)?.available!==false&&typeof e.value==='boolean');
     const wet=rainNow.length?(rainNow.some(e=>e.value)?'Raining':'Dry'):null;
-    const now=[typeof t?.value==='number'?`${fmt1(t.value)} °C`:null,typeof h?.value==='number'?`${Math.round(h.value)}% RH`:null,wet].filter(Boolean).join(' · ')||'—';
+    const now=[typeof t?.value==='number'?`${fmt1(t.value)} °C`:null,typeof h?.value==='number'?`${Math.round(h.value)}% RH`:null,typeof co2?.value==='number'?`${Math.round(co2.value)} ppm`:null,wet].filter(Boolean).join(' · ')||'—';
     return `<article class="panel-card">
       <div class="card-head"><div><span class="label">${esc(room?`${room} climate`:d.label)}</span><strong class="big">${now}</strong>
         ${d.available===false?'<p class="note">Sensor offline: nothing is recorded until it\'s back.</p>':''}</div></div>
       ${t?climChart(d.id,'temperature','Temperature','°C','var(--warm)',items,from,to):''}
       ${h?climChart(d.id,'humidity','Humidity','%','var(--accent)',items,from,to):''}
+      ${co2?climChart(d.id,'co2','CO₂','ppm','var(--co2)',items,from,to):''}
+      ${lux?climChart(d.id,'illuminance','Light','lx','var(--light)',items,from,to):''}
     </article>`;}).join('')}`;
 }
 // range buttons and the hover crosshair, delegated so they survive the panel's live redraws

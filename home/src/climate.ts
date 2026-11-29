@@ -5,9 +5,9 @@ import { device, isRainFlag, snapshot } from "./broker.ts";
 import { config } from "./config.ts";
 
 /**
- * Temperature, humidity and rain history, in home.db.
+ * Temperature, humidity, CO2, light and rain history, in home.db.
  *
- * Once a minute, on the minute, every device with a temperature or humidity sensor (not a diagnostic one:
+ * Once a minute, on the minute, every device with a temperature, humidity, CO2 or light sensor (not a diagnostic one:
  * a switch's own chip temperature doesn't count) gets one row with its latest values. Zigbee sensors only
  * report when a value changes, so a row repeats the last reading until the next one arrives.
  * Nothing is written for a device that's offline, or while the MQTT broker is down: a gap in the history means "unknown".
@@ -23,6 +23,8 @@ db.exec(`
     at          INTEGER NOT NULL,      -- ms since epoch, on the minute
     temperature REAL,                  -- °C; null if the device has none or hasn't reported
     humidity    REAL,                  -- % relative humidity; likewise
+    co2         REAL,                  -- ppm; likewise (added later: see below)
+    illuminance REAL,                  -- lx; likewise (added later)
     PRIMARY KEY (device, at)
   ) WITHOUT ROWID;
   CREATE TABLE IF NOT EXISTS rain_readings (
@@ -33,11 +35,20 @@ db.exec(`
   ) WITHOUT ROWID;
 `);
 
+// tables made before CO2 and light were recorded: add their columns, keeping the history
+const climateCols = (db.prepare("PRAGMA table_info(climate_readings)").all() as { name: string }[]).map((c) => c.name);
+for (const col of ["co2", "illuminance"]) {
+  if (!climateCols.includes(col)) db.exec(`ALTER TABLE climate_readings ADD COLUMN ${col} REAL`);
+}
+
 const MINUTE = 60_000;
-const qInsert = db.prepare("INSERT OR IGNORE INTO climate_readings (device, at, temperature, humidity) VALUES (?, ?, ?, ?)");
+const qInsert = db.prepare(
+  "INSERT OR IGNORE INTO climate_readings (device, at, temperature, humidity, co2, illuminance) VALUES (?, ?, ?, ?, ?, ?)",
+);
 // node:sqlite binds JS numbers as REAL: the bucket is cast so `at / bucket` is integer division
 const qRange = db.prepare(`
-  SELECT (at / CAST(?1 AS INTEGER)) * CAST(?1 AS INTEGER) AS t, AVG(temperature) AS temperature, AVG(humidity) AS humidity
+  SELECT (at / CAST(?1 AS INTEGER)) * CAST(?1 AS INTEGER) AS t,
+         AVG(temperature) AS temperature, AVG(humidity) AS humidity, AVG(co2) AS co2, AVG(illuminance) AS illuminance
   FROM climate_readings WHERE device = ?2 AND at >= ?3
   GROUP BY at / CAST(?1 AS INTEGER) ORDER BY t
 `);
@@ -50,19 +61,27 @@ const qRainRange = db.prepare(`
   GROUP BY at / CAST(?1 AS INTEGER) ORDER BY t
 `);
 
-export interface ClimateReading {
-  at: number;
-  temperature: number | null;
-  humidity: number | null;
-}
+type Kind = "temperature" | "humidity" | "co2" | "illuminance";
+const KINDS: Kind[] = ["temperature", "humidity", "co2", "illuminance"];
+/** Home Assistant device class -> column */
+const KIND_OF: Record<string, Kind> = {
+  temperature: "temperature",
+  humidity: "humidity",
+  carbon_dioxide: "co2",
+  illuminance: "illuminance",
+};
 
-/** devices whose temperature/humidity is worth recording, with their latest values */
+export type ClimateReading = { at: number } & Record<Kind, number | null>;
+type Latest = Record<Kind, number | null>;
+
+/** devices whose temperature/humidity/CO2/light is worth recording, with their latest values */
 function current() {
-  const out = new Map<string, { temperature: number | null; humidity: number | null }>();
+  const out = new Map<string, Latest>();
   for (const e of snapshot().entities) {
-    if (e.diagnostic || (e.deviceClass !== "temperature" && e.deviceClass !== "humidity")) continue;
-    const row = out.get(e.device) ?? { temperature: null, humidity: null };
-    if (typeof e.value === "number" && Number.isFinite(e.value)) row[e.deviceClass] = e.value;
+    const kind = e.deviceClass ? KIND_OF[e.deviceClass] : undefined;
+    if (e.diagnostic || !kind) continue;
+    const row = out.get(e.device) ?? { temperature: null, humidity: null, co2: null, illuminance: null };
+    if (typeof e.value === "number" && Number.isFinite(e.value)) row[kind] = e.value;
     out.set(e.device, row);
   }
   return out;
@@ -82,8 +101,8 @@ function sample(at: number) {
   if (!snapshot().connected) return;
   for (const [id, r] of current()) {
     if (device(id)?.available === false) continue;
-    if (r.temperature === null && r.humidity === null) continue;
-    qInsert.run(id, at, r.temperature, r.humidity);
+    if (KINDS.every((k) => r[k] === null)) continue;
+    qInsert.run(id, at, r.temperature, r.humidity, r.co2, r.illuminance);
   }
   for (const [id, raining] of currentRain()) {
     if (device(id)?.available === false) continue;
@@ -94,10 +113,13 @@ function sample(at: number) {
 /** Readings of one device since `since`, averaged into buckets of `bucket` ms (one minute = the raw rows). */
 export function readings(deviceId: string, since: number, bucket = MINUTE): ClimateReading[] {
   const b = Math.max(MINUTE, Math.round(bucket / MINUTE) * MINUTE);
+  const round = (v: number | null) => (v === null ? null : Math.round(Number(v) * 100) / 100);
   return (qRange.all(b, deviceId, since) as Record<string, number | null>[]).map((r) => ({
     at: Number(r.t),
-    temperature: r.temperature === null ? null : Math.round(Number(r.temperature) * 100) / 100,
-    humidity: r.humidity === null ? null : Math.round(Number(r.humidity) * 100) / 100,
+    temperature: round(r.temperature),
+    humidity: round(r.humidity),
+    co2: round(r.co2),
+    illuminance: round(r.illuminance),
   }));
 }
 

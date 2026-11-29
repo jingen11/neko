@@ -8,6 +8,7 @@
   --ink:#102b53; --muted:#56698a;
   --accent:#0a84ff; --accent-weak:rgb(10 132 255 / .1); --glow:0 0 0 1px rgb(10 132 255 / .55),0 0 22px rgb(10 132 255 / .28);
   --warm:#f39a38; --warm-ink:#b85a08; --warm-weak:rgb(243 154 56 / .14);
+  --co2:#7a5af8; --light:#c99400; /* Climate charts: CO2 and light */
   --ok:#0f9d6a; --ok-weak:rgb(15 157 106 / .14); --off:#93a1b8;
   --shadow:0 12px 40px rgb(16 43 83 / .1),0 2px 6px rgb(16 43 83 / .05);
   --r-sm:10px; --r-md:14px; --r-lg:20px;
