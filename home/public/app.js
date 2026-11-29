@@ -271,13 +271,14 @@ box(g,400,708,0,86,1368,1428,M.counter); box(g,400,710,86,92,1366,1430,M.top);
 /* doors that swing with their sensor: each leaf turns on its hinge, closed in the wall line, open into the room.
    Keyed by opening id (OPENINGS below); `outside` holds the street-side panels hidden while the door is open. */
 const SWING={};
-function swingLeaf(id,grp,hx,hz,len,openAngle,mat){
-  const pivot=new THREE.Group(); pivot.position.set(hx,0,hz); grp.add(pivot);
+// base: floor height; rot0: the leaf's turn when closed (0: along x, PI/2: along -z), so walls along z work too
+function swingLeaf(id,grp,hx,hz,len,openAngle,mat,base=0,rot0=0){
+  const pivot=new THREE.Group(); pivot.position.set(hx,base,hz); pivot.rotation.y=rot0; grp.add(pivot);
   // the leaf runs along +x from the hinge (len<0: along -x), 4 cm thick, like leaf()
   const m=new THREE.Mesh(new THREE.BoxGeometry(Math.abs(len),204,4),mat);
   m.position.set(len/2,103,0); m.castShadow=true; m.receiveShadow=true; pivot.add(m);
   const s=SWING[id]||(SWING[id]={leaves:[],outside:[],target:0,k:0});
-  s.leaves.push({pivot,openAngle});
+  s.leaves.push({pivot,openAngle,rot0});
   return s;
 }
 // main timber double doors: hinges at x=90 and x=270 on the front wall (z=6), meeting at x=180, opening into the lobby (+z)
@@ -300,7 +301,7 @@ function setShaking(o,on){
 function stepSwings(){
   Object.values(SWING).forEach(s=>{
     s.k+=(s.target-s.k)*.12; if(Math.abs(s.target-s.k)<.002)s.k=s.target;
-    s.leaves.forEach(l=>{l.pivot.rotation.y=l.openAngle*s.k;});
+    s.leaves.forEach(l=>{l.pivot.rotation.y=l.rot0+l.openAngle*s.k;});
     s.outside.forEach(m=>{m.visible=s.k<.5;});
   });
 }
@@ -323,8 +324,13 @@ wall(u,'x',794,206,624,10,UB,[[212,302,'door'],[322,412,'door']]);
 wall(u,'z',314,794,1434,10,UB,[[1180,1270,'door']]);
 wall(u,'x',1124,314,624,10,UB,[[374,464,'door']]);
 railing(u,'x',540,624,714,UB); railing(u,'z',714,540,1434,UB); railing(u,'x',1434,314,714,UB); railing(u,'z',202,480,590,UB);
-[[224,474,224,384,M.idoor],[170,276,170,186,'wet'],[206,702,131,702,'wet'],[302,794,302,884,M.idoor],[322,794,322,884,M.idoor],[314,1270,224,1270,M.idoor],[374,1124,374,1034,M.idoor]]
+[[224,474,224,384,M.idoor],[170,276,170,186,'wet'],[206,702,131,702,'wet'],[302,794,302,884,M.idoor],[322,794,322,884,M.idoor]]
   .forEach(([a,b,c,d,m])=>leaf(u,a,b,c,d,UB,m));
+// bedroom corridor doors swing with their contact sensors (door-bed1, door-bed2), opening into the bedroom
+// bedroom 1: hinge at x=374 on the z=1124 wall, closed along +x to 464, opens to -z
+swingLeaf('door-bed1',u,374,1124,90,Math.PI/2,M.idoor,UB);
+// bedroom 2: hinge at z=1270 on the x=314 wall, closed along -z to 1180, opens to -x
+swingLeaf('door-bed2',u,314,1270,90,Math.PI/2,M.idoor,UB,Math.PI/2);
 
 /* ---------- roofs ---------- */
 slab(G.roof,rect(-1,631,-1,1441),UB+H+12,12,M.wall);
