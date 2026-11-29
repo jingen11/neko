@@ -1,12 +1,13 @@
 # Presence sensors and the fan remote
 
-ESPHome configs for the presence units (ESP32-C6 + HMMD mmWave + AM312 PIR) and the fan remote (ESP32-C6 + CC1101). Each board joins the home Wi-Fi and publishes to the box's Mosquitto.
+ESPHome configs for the presence units (ESP32-C6 + HMMD mmWave + AM312 PIR), the fan remote (ESP32-C6 + CC1101) and the living-room sensor (ESP32-C6 + SCD40 + SHT41 + BH1750). Each board joins the home Wi-Fi and publishes to the box's Mosquitto.
 
 | Board | Config | MQTT user / topic prefix |
 |---|---|---|
 | Ground floor | `presence-gf.yaml` | `presence-gf` |
 | First floor | `presence-1f.yaml` | `presence-1f` |
 | Fan remote | `rf-remote.yaml` | `rf-remote` |
+| Living-room sensor | `living-room.yaml` | `living-room` |
 
 Everything the presence boards share lives in `presence-base.yaml`; each board file only sets its `name` and its IP secret. Change the base and reflash every presence board. The fan remote is its own file.
 
@@ -85,6 +86,28 @@ The codes and frame formats are in the comments at the top of `rf-remote.yaml`. 
 - The dining, bedroom and upper living remotes send the long sync pulse only before the first frame of a press; the repeats are just the 24 bits with ~18 ms between them. A sync before every frame is ignored by the fans.
 
 To record a new remote, a sniffer config that logs every frame's timings (receive only, like `hmmd-read.yaml`, not committed) is the way: compare its frames with what `send_code` builds.
+
+## Living-room sensor (`living-room.yaml`)
+
+A Waveshare ESP32-C6-Zero-B with an SCD40 (CO2, `0x62`), an SHT41 (temperature and humidity, `0x44`) and a BH1750 (light, `0x23`, ADDR unconnected or to GND). All three share the same I2C wires. On this board GP6/GP7 are pads underneath, so I2C is on the left edge (counting from the USB end):
+
+| Sensor pin | C6-Zero-B |
+|---|---|
+| VCC | 3V3(OUT), 3rd pin (not 5–36V) |
+| GND | GND, 2nd pin |
+| SDA | GP2, 6th pin |
+| SCL | GP3, 7th pin |
+
+The SCD40 and BH1750 are set up only at boot: one connected while the board runs stays silent until the board restarts.
+
+| Topic | Payload |
+|---|---|
+| `living-room/sensor/co2/state` | CO2 in ppm, every 30 s (retained) |
+| `living-room/sensor/temperature/state` | °C from the SHT41, every 30 s (retained) |
+| `living-room/sensor/humidity/state` | % RH from the SHT41, every 30 s (retained) |
+| `living-room/sensor/illuminance/state` | lx from the BH1750, every 30 s (retained) |
+
+Only CO2 comes from the SCD40. It measures temperature and humidity too, to correct the CO2 reading, but its own warmth makes them read high, so they come from the SHT41, kept a few cm away from the SCD40 and the C6. It calibrates itself on the lowest reading of the week, taken as fresh air (about 420 ppm): air the room out now and then.
 
 ## Setup
 

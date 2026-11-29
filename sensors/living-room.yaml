@@ -1,0 +1,55 @@
+# Living-room sensor: a Waveshare ESP32-C6-Zero-B with an SCD40 for CO2.
+# Light, temperature and humidity sensors come later, on the same I2C wires.
+substitutions:
+  name: living-room
+
+esphome:
+  name: ${name}
+
+esp32:
+  variant: esp32c6
+  framework:
+    type: esp-idf        # the C6 needs esp-idf, not Arduino
+
+logger:
+ota:
+  - platform: esphome
+    password: !secret ota_pw
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_pw
+  use_address: !secret living_room_ip   # fixed by DHCP reservation; OTA and logs go here
+
+mqtt:
+  broker: !secret mqtt_broker   # the box's router IP, not the Tailscale one
+  username: ${name}             # its own Mosquitto user, named after the board
+  password: !secret mqtt_pw
+
+# I2C on the board's left edge (GP6/GP7 are pads underneath, hard to reach). Every I2C sensor shares these:
+#   VCC 3V3(OUT) · GND GND · SDA GP2 · SCL GP3
+# Addresses: SCD40 0x62 · SHT41 0x44 · BH1750 0x23.
+i2c:
+  sda: GPIO2
+  scl: GPIO3
+
+sensor:
+  # Only CO2 from the SCD40: it still measures temperature and humidity to correct the CO2 reading, but its own
+  # warmth makes them read high, so they will come from a separate sensor.
+  - platform: scd4x
+    co2:
+      name: CO2              # -> ${name}/sensor/co2/state  ppm
+    update_interval: 30s     # the sensor measures every 5 s; 30 s is plenty for a room
+
+  # SHT41 at 0x44: temperature and humidity. Keep it a few cm from the C6 and the SCD40, which both run warm.
+  - platform: sht4x
+    temperature:
+      name: Temperature      # -> ${name}/sensor/temperature/state  °C
+    humidity:
+      name: Humidity         # -> ${name}/sensor/humidity/state  %
+    update_interval: 30s
+
+  # BH1750 at 0x23 (its ADDR pin low or unconnected).
+  - platform: bh1750
+    name: Illuminance        # -> ${name}/sensor/illuminance/state  lx
+    update_interval: 30s
