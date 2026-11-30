@@ -34,7 +34,7 @@ export interface Device {
 export interface Entity {
   id: string; // "<node>/<object>", e.g. "presence-gf/distance"
   device: string;
-  component: string; // binary_sensor, sensor, switch, fan
+  component: string; // binary_sensor, sensor, switch, fan, select
   name: string;
   deviceClass: string | null;
   unit: string | null;
@@ -49,6 +49,10 @@ export interface Entity {
   speed: number | null;
   /** how many speeds a fan has (discovery's speed_range_max); null when it has none */
   speeds: number | null;
+  /** a select's choices (an air purifier's mode); null for anything else */
+  options: string[] | null;
+  /** a setting of an ESPHome board: a select, or a switch of entity_category config (POST /api/settings/:node/:object) */
+  setting: boolean;
 }
 
 export type Update =
@@ -96,6 +100,7 @@ const ABBR: Record<string, string> = {
   pct_cmd_t: "percentage_command_topic",
   spd_rng_max: "speed_range_max",
   spd_rng_min: "speed_range_min",
+  ops: "options",
 };
 
 type Json = Record<string, unknown>;
@@ -185,7 +190,7 @@ function onDiscovery(topic: string, payload: string) {
   const component = parts[0];
   // sensors, plus switches (a wall switch's rockers, a plug's relay) so the page can show and turn on lights and fans,
   // and fans themselves (an ESPHome fan, e.g. sensors/rf-remote: a board sending a fan remote's codes), which add a speed
-  if (!["sensor", "binary_sensor", "switch", "fan"].includes(component)) return;
+  if (!["sensor", "binary_sensor", "switch", "fan", "select"].includes(component)) return;
   const node = parts.length >= 4 ? parts[1] : null;
   const object = parts.at(-2)!;
   if (!payload) return; // an empty config removes the entity; keep it simple and leave it until restart
@@ -199,7 +204,11 @@ function onDiscovery(topic: string, payload: string) {
   const stateTopic = str(c.state_topic);
   if (!stateTopic) return;
   // a switch's settings (an Aqara rocker's "lock relay", its night LED) are `entity_category: config`: not an appliance
-  if (component === "switch" && c.entity_category) return;
+  // An ESPHome board's are kept, as settings (an air purifier's display and child lock), and so are its selects (its mode);
+  // Zigbee2MQTT's are many and set in its own page.
+  const zigbee = [(c.device as Json | undefined)?.identifiers].flat().some((x) => str(x)?.startsWith("zigbee2mqtt_"));
+  const setting = component === "select" || (component === "switch" && !!c.entity_category);
+  if (setting && (zigbee || !str(c.command_topic))) return;
   // nor is Zigbee2MQTT's own "permit join"
   const bridge = [(c.device as Json | undefined)?.identifiers].flat().some((x) => str(x)?.startsWith("zigbee2mqtt_bridge_"));
   if (component === "switch" && bridge) return;
@@ -214,8 +223,10 @@ function onDiscovery(topic: string, payload: string) {
     deviceClass: str(c.device_class),
     unit: str(c.unit_of_measurement),
     diagnostic: c.entity_category === "diagnostic",
-    command: (component === "switch" || component === "fan") && !!str(c.command_topic),
+    command: (component === "switch" || component === "fan") && !setting && !!str(c.command_topic),
     speeds: component === "fan" && str(c.percentage_command_topic) && typeof c.speed_range_max === "number" ? c.speed_range_max : null,
+    options: component === "select" && Array.isArray(c.options) ? c.options.filter((o): o is string => typeof o === "string") : null,
+    setting,
   };
   const existing = entities.get(id);
   const entity: Entity = existing ? Object.assign(existing, meta) : { id, device: device.id, ...meta, value: null, at: null, speed: null };
@@ -243,7 +254,7 @@ function onDiscovery(topic: string, payload: string) {
     // Zigbee2MQTT sends booleans here (a contact sensor: payload_on false, since contact true means closed)
     payloadOn: c.payload_on !== undefined && c.payload_on !== null ? String(c.payload_on) : "ON",
     payloadOff: c.payload_off !== undefined && c.payload_off !== null ? String(c.payload_off) : "OFF",
-    commandTopic: component === "switch" || component === "fan" ? str(c.command_topic) : null,
+    commandTopic: component === "switch" || component === "fan" || component === "select" ? str(c.command_topic) : null,
     speedStateTopic: meta.speeds ? str(c.percentage_state_topic) : null,
     speedCommandTopic: meta.speeds ? str(c.percentage_command_topic) : null,
   };
@@ -345,6 +356,35 @@ export async function setSpeed(id: string, speed: number): Promise<"ok" | "unkno
   return "ok";
 }
 
+/** Set a select to one of its options. The new value comes back on its state topic, like command(). */
+export async function choose(id: string, option: string): Promise<"ok" | "unknown" | "offline" | "range"> {
+  const b = bindingOf.get(id);
+  if (!b?.commandTopic || !b.entity.options) return "unknown";
+  if (!b.entity.options.includes(option)) return "range";
+  if (!client || !connected || devices.get(b.entity.device)?.available === false) return "offline";
+  await client.publishAsync(b.commandTopic, option);
+  return "ok";
+}
+
+/** An air purifier's mode select: the one with object id "mode" on the same board as its fan. Null when it has none. */
+export function modeOf(fan: Entity): Entity | null {
+  if (fan.component !== "fan") return null;
+  return [...entities.values()].find((e) => e.device === fan.device && e.options && e.id.endsWith("/mode")) ?? null;
+}
+
+/** Put a fan in one of its modes, turning it on first when it's off. */
+export async function setMode(id: string, mode: string): Promise<"ok" | "unknown" | "offline" | "range"> {
+  const fan = entities.get(id);
+  const select = fan && modeOf(fan);
+  if (!fan || !select) return "unknown";
+  if (!select.options!.includes(mode)) return "range";
+  if (fan.value !== true) {
+    const r = await command(id, true);
+    if (r !== "ok") return r;
+  }
+  return choose(select.id, mode);
+}
+
 function dropIfEmpty(id: string) {
   for (const e of entities.values()) if (e.device === id) return;
   if (!devices.delete(id)) return;
@@ -366,6 +406,7 @@ function parse(b: Binding, text: string): number | string | boolean | null {
     if (s === b.payloadOff) return false;
     return typeof raw === "boolean" ? raw : null;
   }
+  if (b.entity.component === "select") return String(raw);
   if (typeof raw === "number") return raw;
   const s = String(raw);
   return s !== "" && Number.isFinite(Number(s)) ? Number(s) : s;

@@ -13,7 +13,7 @@ export interface Placement {
   /** what each relay of a switch or plug drives, keyed by the switch entity's object id (e.g. "switch_top" for an Aqara rocker) */
   loads?: Record<string, Load>;
 }
-export const LOAD_KINDS = ["light", "fan"] as const;
+export const LOAD_KINDS = ["light", "fan", "purifier"] as const;
 export interface Load {
   kind: (typeof LOAD_KINDS)[number];
   /** what the dashboard calls it, e.g. "Ceiling fan"; the kind's name when missing */

@@ -767,7 +767,7 @@ const sensorRooms=()=>ROOMS.filter(r=>devicesIn(r).length);
 
 /* ---------- lights and fans: a wall switch's rockers, a plug's relay ----------
    Each switch entity (command: true) can be given an appliance in layout.json (device.loads, keyed by the switch's object id). */
-const KIND={light:{name:'Light',icon:'light'},fan:{name:'Fan',icon:'ceiling-fan'}};
+const KIND={light:{name:'Light',icon:'light'},fan:{name:'Fan',icon:'ceiling-fan'},purifier:{name:'Air purifier',icon:'air-purifier'}};
 const objOf=e=>e.id.split('/').pop();
 const switchesOf=id=>entitiesOf(id).filter(e=>e.command);
 /** a siren's on/off switch is a reading here, "Sounding" or "Quiet": it follows the alarm, and Clear siren (Alarm tab) or disarming stops it */
@@ -787,14 +787,22 @@ const appliances=room=>[...live.devices.values()]
 const isRunning=a=>a.e.value===true&&a.d.available!==false;
 /** how hard a running appliance runs, 0..1: a fan with speeds by its speed (the slowest still turns), anything else 1 */
 const runLevel=a=>!isRunning(a)?0:a.e.speeds&&a.e.speed?.35+.65*(a.e.speed-1)/Math.max(1,a.e.speeds-1):1;
+/* An air purifier: a fan whose board also has a mode select, a PM2.5 sensor and settings. */
+const modeOf=e=>e.component==='fan'?entitiesOf(e.device).find(x=>x.options&&objOf(x)==='mode'):undefined;
+const isPurifier=e=>loadOf(e)?.kind==='purifier';
+/** "Auto · PM2.5 3 µg/m³": what an air purifier is doing and reading */
+function airText(e){
+  const es=entitiesOf(e.device),m=modeOf(e),pm=es.find(x=>x.deviceClass==='pm25'&&typeof x.value==='number');
+  return [e.value===true&&m?.value,pm&&`PM2.5 ${formatValue(pm)}`].filter(Boolean).join(' · ');
+}
 const sw={busy:new Map(),error:null}; // entity id -> when the command went out
-/** body: {on} to switch, {speed} to set a fan's speed (which turns it on) */
+/** body: {on} to switch, {speed} or {mode} to set a fan's speed or mode (which turns it on), {option} for a setting's select */
 async function flip(id,body){
   const e=live.entities.get(id); if(!e||sw.busy.has(id))return;
   const [node,obj]=[e.id.slice(0,e.id.lastIndexOf('/')),objOf(e)];
   const t=Date.now(); sw.busy.set(id,t); sw.error=null; render();
   try{
-    const r=await fetch(`api/switches/${encodeURIComponent(node)}/${encodeURIComponent(obj)}`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body||{on:e.value!==true})});
+    const r=await fetch(`api/${e.setting?'settings':'switches'}/${encodeURIComponent(node)}/${encodeURIComponent(obj)}`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body||{on:e.value!==true})});
     const j=await r.json().catch(()=>({}));
     if(!r.ok)throw new Error(j.error||`HTTP ${r.status}`);
     // the button stays busy until the switch reports its new state (apply() clears it), or gives up after a while
@@ -815,26 +823,46 @@ function speedBtns(e,d){
     return `<button class="spd${cur?' on':''}" data-speed="${esc(e.id)}" data-n="${n}" aria-pressed="${cur}" aria-label="Speed ${n}"${off||busy?' disabled':''}>${n}</button>`;
   }).join('')}</div>`;
 }
+/** an air purifier's modes, one button each; a mode turns it on. The one it's in does nothing, so it can't be pressed. */
+function modeBtns(e,d){
+  const m=modeOf(e); if(!m)return '';
+  const off=d.available===false||e.value===null, busy=sw.busy.has(e.id);
+  return `<div class="speeds modes" role="group" aria-label="${esc(loadName(e))} mode">${m.options.map(o=>{
+    const cur=!off&&e.value===true&&m.value===o;
+    return `<button class="spd${cur?' on':''}" data-mode="${esc(e.id)}" data-v="${esc(o)}" aria-pressed="${cur}"${off||busy||cur?' disabled':''}>${esc(o)}</button>`;
+  }).join('')}</div>`;
+}
+/** a board's setting: a switch, or one button per option */
+function settingCtl(e,d){
+  if(!e.options)return switchBtn(e,d);
+  const off=d.available===false||e.value===null, busy=sw.busy.has(e.id);
+  return `<div class="speeds modes" role="group" aria-label="${esc(e.name)}">${e.options.map(o=>{
+    const cur=e.value===o;
+    return `<button class="spd${cur?' on':''}" data-option="${esc(e.id)}" data-v="${esc(o)}" aria-pressed="${cur}"${off||busy||cur?' disabled':''}>${esc(o)}</button>`;
+  }).join('')}</div>`;
+}
 function applianceRow({e,d,r},showRoom){
   const l=loadOf(e),on=e.value===true&&d.available!==false;
   // a fan entity (sensors/rf-remote) is driven by radio with no reply: its state is what was last sent or heard from its remote
-  const how=e.component==='fan'?'as last sent':switchName(e).toLowerCase();
+  const how=isPurifier(e)?airText(e)||'no reading yet':e.component==='fan'?'as last sent':switchName(e).toLowerCase();
   return `<li class="appl${e.speeds?' has-speeds':''}"><span class="ico ${on?'on':d.available===false?'off':''}">${IMG(KIND[l.kind]?.icon||'power')}</span>
-    <span class="appl-name"><b>${esc(loadName(e))}</b><small>${showRoom?esc(r.name)+' · ':''}${esc(d.label)} · ${esc(how)}</small></span>
-    ${switchBtn(e,d)}${speedBtns(e,d)}</li>`;
+    <span class="appl-name"><b>${esc(loadName(e))}</b><small>${isPurifier(e)?esc(how):`${showRoom?esc(r.name)+' · ':''}${esc(d.label)} · ${esc(how)}`}</small></span>
+    ${switchBtn(e,d)}${isPurifier(e)?modeBtns(e,d):''}${speedBtns(e,d)}</li>`;
 }
 /* Switch buttons are found by their switch id, not by element: readings redraw the panel up to once a second, and a
    button replaced between press and release would lose the click. Bound once on the panel and the room card. */
 function bindSwitches(el){
   let down=null;
-  // a switch button is "<id>", a fan's speed button "<id>#<n>"
-  const keyOf=b=>b.dataset.sw??`${b.dataset.speed}#${b.dataset.n}`;
-  const at=ev=>{const b=ev.target.closest('[data-sw],[data-speed]');return b&&!b.disabled?keyOf(b):null;}; // pointer events reach disabled buttons too
-  const go=k=>{const i=k.lastIndexOf('#');if(i<0)flip(k);else flip(k.slice(0,i),{speed:Number(k.slice(i+1))});};
+  // a button's key: its entity and what it sends, as JSON (a switch's has nothing to send: it toggles)
+  const keyOf=b=>{const {sw:s,speed,n,mode,option,v}=b.dataset;
+    return JSON.stringify(s!==undefined?[s]:speed!==undefined?[speed,{speed:Number(n)}]:mode!==undefined?[mode,{mode:v}]:[option,{option:v}]);};
+  const BTN='[data-sw],[data-speed],[data-mode],[data-option]';
+  const at=ev=>{const b=ev.target.closest(BTN);return b&&!b.disabled?keyOf(b):null;}; // pointer events reach disabled buttons too
+  const go=k=>flip(...JSON.parse(k));
   el.addEventListener('pointerdown',ev=>{down=ev.button===0?at(ev):null;});
   el.addEventListener('pointerup',ev=>{const k=at(ev);if(k&&k===down)go(k);down=null;});
   // keyboard (Enter, Space) clicks have no pointer
-  el.addEventListener('click',ev=>{const b=ev.target.closest('[data-sw],[data-speed]');if(b&&!b.disabled&&ev.detail===0)go(keyOf(b));});
+  el.addEventListener('click',ev=>{const b=ev.target.closest(BTN);if(b&&!b.disabled&&ev.detail===0)go(keyOf(b));});
 }
 
 /** st: 'on' someone there · 'clear' · 'offline' (every presence sensor offline: its last reading isn't counted)
@@ -968,6 +996,22 @@ function fanOf(r){
   r.fan={r,grp,rotor,ring,target:0,k:0}; fans.push(r.fan);
   return r.fan;
 }
+/* an air purifier on the floor of every room with one: a white tower whose ring is lit while it runs */
+function purifierOf(r){
+  if(r.purifier)return r.purifier;
+  const grp=new THREE.Group();
+  const body=new THREE.Mesh(new THREE.CylinderGeometry(16,18,56,28),std(0xf4f6f8,{roughness:.5})); body.position.y=28;
+  const grille=new THREE.Mesh(new THREE.CylinderGeometry(12,12,2,24),std(0x39424e,{roughness:.8})); grille.position.y=57;
+  const ring=new THREE.Mesh(new THREE.TorusGeometry(14,1.8,8,32),new THREE.MeshBasicMaterial({color:C_FAN_OFF.clone()}));
+  ring.rotation.x=Math.PI/2; ring.position.y=57;
+  grp.add(body,grille,ring);
+  // off the middle of the room, on its long side, so it isn't under the lamp and fan
+  const xs=r.p.map(q=>q[0]),zs=r.p.map(q=>q[1]),w=Math.max(...xs)-Math.min(...xs),d=Math.max(...zs)-Math.min(...zs);
+  grp.position.set(r.c[0]+(w>d?w*.3:0),r.lv==='u'?UB:0,r.c[1]+(w>d?0:d*.3));
+  (r.lv==='u'?G.u:G.g).add(grp); // hidden with its floor
+  r.purifier={grp,ring};
+  return r.purifier;
+}
 function stepFans(dt){
   fans.forEach(f=>{
     f.k+=(f.target-f.k)*Math.min(1,dt*1.2); if(Math.abs(f.target-f.k)<.002)f.k=f.target; // a couple of seconds to spin up or run down
@@ -1006,6 +1050,9 @@ function paint(){
     if(fansHere.length)fanOf(r).target=Math.max(0,...fansHere.map(runLevel));
     else if(r.fan)r.fan.target=0;
     if(r.fan)r.fan.grp.visible=fansHere.length>0;
+    const purifiers=here.filter(a=>loadOf(a.e).kind==='purifier');
+    if(purifiers.length)purifierOf(r).ring.material.color.copy(purifiers.some(isRunning)?C_FAN_ON:C_FAN_OFF);
+    if(r.purifier)r.purifier.grp.visible=purifiers.length>0;
     placeFixtures(r);
     r.mesh.material.color.copy(on?C_WARM:C_ACC);
     r.mesh.material.opacity=r===sel?(on?.5:.3):r===hover?(on?.42:.14):on?.32:0;
@@ -1107,7 +1154,7 @@ function appliancesHtml(){
   const on=list.filter(isRunning);
   return `<article class="panel-card">
     <div class="card-head ${on.length?'on':''}"><span class="ico ${on.length?'on':''}">${IMG('lighting')}</span>
-      <div><span class="label">Lights and fans</span><strong class="big">${list.length?(on.length?`${on.length} on`:'All off'):'None assigned'}</strong>
+      <div><span class="label">Lights, fans and air</span><strong class="big">${list.length?(on.length?`${on.length} on`:'All off'):'None assigned'}</strong>
       ${list.length?'':`<p class="note">Give each switch an appliance on the Devices tab.</p>`}</div></div>
     ${list.length?`<ul class="appls">${list.map(a=>applianceRow(a,true)).join('')}</ul>`:''}
     ${sw.error?`<p class="note err-note" role="alert">${esc(sw.error)}</p>`:''}</article>`;
@@ -1120,7 +1167,7 @@ try{const h=Number(localStorage.getItem('climate-hours'));if(CLIM_RANGES[h])clim
 /** the rain sensors' raining-or-not flags (Zigbee2MQTT's `rain` binary sensor), live */
 const rainEntities=()=>[...live.entities.values()].filter(e=>e.component==='binary_sensor'&&!e.diagnostic&&(e.id.endsWith('/rain')||/^rain$/i.test(e.name||'')));
 /** the device classes the Climate tab charts (recorded by climate.ts) */
-const CLIM_CLASSES=new Set(['temperature','humidity','carbon_dioxide','illuminance']);
+const CLIM_CLASSES=new Set(['temperature','humidity','carbon_dioxide','illuminance','pm25']);
 /** devices with a (non-diagnostic) temperature, humidity, CO2 or light sensor, live */
 function climateDevices(){
   const ids=new Set([...live.entities.values()].filter(e=>!e.diagnostic&&CLIM_CLASSES.has(e.deviceClass)).map(e=>e.device));
@@ -1197,20 +1244,20 @@ const fmtAx=v=>v===0?'0':Math.abs(v)>=10000?`${+(v/1000).toFixed(1)}k`:fmt1(v);
 /** the Climate tab: one card per sensor, under one time-range switch */
 function climateHtml(){
   const ds=climateDevices();
-  const head=headHtml('Climate','Temperature, humidity, CO₂, light and rain');
-  if(!ds.length)return `${head}<p class="empty">${live.everConnected?'No temperature, humidity, CO₂ or light sensor yet. Pair one in Zigbee2MQTT and it shows up here.':'Connecting…'}</p>`;
+  const head=headHtml('Climate','Temperature, humidity, CO₂, light, PM2.5 and rain');
+  if(!ds.length)return `${head}<p class="empty">${live.everConnected?'No temperature, humidity, CO₂, light or PM2.5 sensor yet. Pair one in Zigbee2MQTT and it shows up here.':'Connecting…'}</p>`;
   if(!clim.loading&&ds.some(d=>clim.data.get(d.id)?.hours!==clim.hours))setTimeout(loadClimate);
   const to=Date.now(),from=to-clim.hours*3_600_000;
   return `${head}
     <div class="tabs clim-tabs" role="group" aria-label="Time range">${Object.entries(CLIM_RANGES).map(([k,n])=>`<button data-crange="${k}" aria-pressed="${Number(k)===clim.hours}">${n}</button>`).join('')}</div>
     ${ds.map(d=>{
     const es=entitiesOf(d.id),of=c=>es.find(e=>e.deviceClass===c&&!e.diagnostic);
-    const t=of('temperature'),h=of('humidity'),co2=of('carbon_dioxide'),lux=of('illuminance');
+    const t=of('temperature'),h=of('humidity'),co2=of('carbon_dioxide'),lux=of('illuminance'),pm=of('pm25');
     const items=clim.data.get(d.id)?.hours===clim.hours?clim.data.get(d.id).items:[];
     const room=ROOM_BY_ID[d.room]?.name;
     const rainNow=rainEntities().filter(e=>live.devices.get(e.device)?.available!==false&&typeof e.value==='boolean');
     const wet=rainNow.length?(rainNow.some(e=>e.value)?'Raining':'Dry'):null;
-    const now=[typeof t?.value==='number'?`${fmt1(t.value)} °C`:null,typeof h?.value==='number'?`${Math.round(h.value)}% RH`:null,typeof co2?.value==='number'?`${Math.round(co2.value)} ppm`:null,wet].filter(Boolean).join(' · ')||'—';
+    const now=[typeof t?.value==='number'?`${fmt1(t.value)} °C`:null,typeof h?.value==='number'?`${Math.round(h.value)}% RH`:null,typeof co2?.value==='number'?`${Math.round(co2.value)} ppm`:null,typeof pm?.value==='number'?`PM2.5 ${Math.round(pm.value)} µg/m³`:null,wet].filter(Boolean).join(' · ')||'—';
     return `<article class="panel-card">
       <div class="card-head"><div><span class="label">${esc(room?`${room} climate`:d.label)}</span><strong class="big">${now}</strong>
         ${d.available===false?'<p class="note">Sensor offline: nothing is recorded until it\'s back.</p>':''}</div></div>
@@ -1218,6 +1265,7 @@ function climateHtml(){
       ${h?climChart(d.id,'humidity','Humidity','%','var(--accent)',items,from,to):''}
       ${co2?climChart(d.id,'co2','CO₂','ppm','var(--co2)',items,from,to):''}
       ${lux?climChart(d.id,'illuminance','Light','lx','var(--light)',items,from,to):''}
+      ${pm?climChart(d.id,'pm25','PM2.5','µg/m³','var(--pm25)',items,from,to):''}
     </article>`;}).join('')}`;
 }
 // range buttons and the hover crosshair, delegated so they survive the panel's live redraws
@@ -1271,7 +1319,7 @@ function editHtml(d){
       return `<fieldset class="load"><legend class="label">${esc(switchName(e))} switch drives</legend>
         <select class="field" data-load="${esc(k)}" aria-label="${esc(switchName(e))} switch drives"${dis}>
           ${[['','Nothing'],...Object.entries(KIND).map(([id,x])=>[id,x.name])].map(([id,t])=>`<option value="${id}"${id===v.kind?' selected':''}>${t}</option>`).join('')}</select>
-        <input class="field" data-load-label="${esc(k)}" value="${esc(v.label)}" maxlength="60" placeholder="${esc(KIND[v.kind]?.name||'Name')}, e.g. ${v.kind==='fan'?'Ceiling fan':'Ceiling light'}" aria-label="${esc(switchName(e))} appliance name" autocomplete="off"${dis||(v.kind?'':' disabled')}>
+        <input class="field" data-load-label="${esc(k)}" value="${esc(v.label)}" maxlength="60" placeholder="${esc(KIND[v.kind]?.name||'Name')}, e.g. ${egName(v.kind)}" aria-label="${esc(switchName(e))} appliance name" autocomplete="off"${dis||(v.kind?'':' disabled')}>
         <select class="field wide" data-load-room="${esc(k)}" aria-label="${esc(switchName(e))} appliance room"${dis||(v.kind?'':' disabled')}>
           <option value="">In the switch’s room</option>${['g','u','out'].map(l=>`<optgroup label="${LVNAME[l]}">${ROOMS.filter(r=>r.lv===l).map(r=>`<option value="${r.id}"${r.id===v.room?' selected':''}>In ${esc(r.name)}</option>`).join('')}</optgroup>`).join('')}</select>
       </fieldset>`;}).join('')}
@@ -1280,6 +1328,7 @@ function editHtml(d){
       <button class="btn ghost" type="button" data-act="edit-cancel"${dis}>Cancel</button></div>
   </form>`;
 }
+const egName=k=>({fan:'Ceiling fan',purifier:'Living room purifier'})[k]||'Ceiling light';
 async function saveDevice(d){
   const body={}, [kind,where]=edit.place?edit.place.split(':'):[null,null];
   const label=edit.label.trim();
@@ -1346,7 +1395,7 @@ function bindDevices(){
     // the name box enables with a kind; redraw now (the select keeps focus, so a live redraw would wait)
     const inp=form.querySelector(`[data-load-label="${CSS.escape(k)}"]`); inp.disabled=!e.target.value;
     form.querySelector(`[data-load-room="${CSS.escape(k)}"]`).disabled=!e.target.value;
-    inp.placeholder=`${KIND[e.target.value]?.name||'Name'}, e.g. ${e.target.value==='fan'?'Ceiling fan':'Ceiling light'}`;
+    inp.placeholder=`${KIND[e.target.value]?.name||'Name'}, e.g. ${egName(e.target.value)}`;
   });
   form.querySelectorAll('[data-load-label]').forEach(i=>i.oninput=e=>{const k=e.target.dataset.loadLabel;edit.loads[k]={...edit.loads[k],label:e.target.value};});
   form.querySelectorAll('[data-load-room]').forEach(i=>i.onchange=e=>{const k=e.target.dataset.loadRoom;edit.loads[k]={...edit.loads[k],room:e.target.value};});
@@ -1376,6 +1425,7 @@ function devIcon(d){
   const op=OPEN_BY_ID[d.opening]; if(op)return openingIcon(op,openingState(op).st);
   const es=entitiesOf(d.id);
   if(es.some(e=>e.deviceClass==='siren'))return IMG('alarm');
+  if(es.some(isPurifier))return IMG('air-purifier');
   if(es.some(e=>e.component==='fan'))return IMG('fan');
   const n=switchesOf(d.id).length; if(n)return IMG(n>1?'lighting':'power');
   if(occupancyOf(d.id))return IMG('motion');
@@ -1417,10 +1467,10 @@ function fanTileHtml({e,d}){
   const off=d.available===false, on=e.value===true&&!off;
   const state=off?'Offline':e.value===null?'No state yet':on?(e.speed?`Speed ${e.speed} of ${e.speeds}`:'On'):'Off';
   return `<li class="dev-item tile fan-tile">
-    <div class="fan-top"><span class="ico sm ${on?'on':off?'off':''}">${IMG(KIND.fan.icon)}</span>
-      <span class="dev-row-text"><b title="${esc(loadName(e))}">${esc(loadName(e))}</b><small><span class="${on?'hot':''}">${esc(state)}</span> · ${esc(d.label)}</small></span>
+    <div class="fan-top"><span class="ico sm ${on?'on':off?'off':''}">${IMG(KIND[loadOf(e)?.kind]?.icon||KIND.fan.icon)}</span>
+      <span class="dev-row-text"><b title="${esc(loadName(e))}">${esc(loadName(e))}</b><small><span class="${on?'hot':''}">${esc(state)}</span> · ${esc((isPurifier(e)&&airText(e))||d.label)}</small></span>
       ${switchBtn(e,d)}</div>
-    ${speedBtns(e,d)}</li>`;
+    ${isPurifier(e)?modeBtns(e,d):''}${speedBtns(e,d)}</li>`;
 }
 /** a remote's fans: listed in their own rooms (a fan's room is its load's, else the remote's), not under the remote */
 const fanTiles=()=>[...live.devices.values()].flatMap(d=>entitiesOf(d.id).filter(e=>e.component==='fan'&&e.command)
@@ -1481,6 +1531,13 @@ function devicesHtml(){
       ${tabs}</div>
     ${body}`;
 }
+/** an ESPHome board's settings (an air purifier's display, child lock, auto mode); its mode is with its speeds when it's a purifier */
+function deviceSettingsHtml(d){
+  const es=entitiesOf(d.id).filter(e=>e.setting&&!(objOf(e)==='mode'&&entitiesOf(d.id).some(isPurifier)));
+  return es.length?`<dt class="facts-group">Settings</dt>${es.map(e=>e.options
+    ?`<dt>${esc(e.name)}</dt><dd></dd><dd class="sw-speeds">${settingCtl(e,d)}</dd>`
+    :`<dt>${esc(e.name)}</dt><dd class="sw-fact"><span></span>${settingCtl(e,d)}</dd>`).join('')}${sw.error?`<dd class="sw-speeds"><p class="note err-note" role="alert">${esc(sw.error)}</p></dd>`:''}`:'';
+}
 /** what a device row opens to: its Zigbee/ESPHome name, the edit form, every reading and switch, and the edit button */
 function devDetailHtml(d){
   const room=ROOM_BY_ID[d.room],op=OPEN_BY_ID[d.opening],editing=edit.id===d.id;
@@ -1488,10 +1545,11 @@ function devDetailHtml(d){
       ${editing?editHtml(d):''}
       <dl class="facts">
         <dt>${op?'On':'Room'}</dt><dd>${op?esc(op.name):room?`${esc(room.name)}, ${LVNAME[room.lv].toLowerCase()}`:'Not placed yet'}</dd>
-        ${[false,true].map(diag=>{const es=entitiesOf(d.id).filter(e=>!!e.diagnostic===diag);
+        ${[false,true].map(diag=>{const es=entitiesOf(d.id).filter(e=>!e.setting&&!!e.diagnostic===diag);
           return (diag&&es.length?'<dt class="facts-group">Diagnostics</dt>':'')+es.map(e=>e.command
             ?`<dt>${esc(switchName(e))} switch</dt><dd class="sw-fact"><span>${loadOf(e)?`${esc(KIND[loadOf(e).kind]?.name||loadOf(e).kind)}${loadOf(e).label?` · ${esc(loadOf(e).label)}`:''}${ROOM_BY_ID[loadOf(e).room]&&loadOf(e).room!==d.room?` · ${esc(ROOM_BY_ID[loadOf(e).room].name)}`:''}`:'Not assigned'}</span>${switchBtn(e,d)}</dd>${e.speeds?`<dd class="sw-speeds">${speedBtns(e,d)}</dd>`:''}`
             :`<dt>${esc(e.name)}</dt><dd>${esc(formatValue(e))}${e.at?`, ${ago(e.at)}`:''}</dd>`).join('');}).join('')}
+        ${deviceSettingsHtml(d)}
         <dt>IP</dt><dd>${esc(d.ip||'—')}</dd>
         <dt>Board</dt><dd>${esc([d.model,d.firmware&&'ESPHome '+d.firmware].filter(Boolean).join(' · ')||'—')}</dd>
         <dt>${d.available===false?'Offline':'Online'} since</dt><dd>${d.availableAt?`${clockTime(d.availableAt)}, ${ago(d.availableAt)}`:'—'}</dd>
@@ -1840,7 +1898,7 @@ function renderCard(){
   const r=sel,ds=devicesIn(r),s=roomState(r);
   const cells=ds.flatMap(d=>{
     const off=d.available===false;
-    return cardEntitiesOf(d.id).filter(e=>!e.command).map(e=>{
+    return cardEntitiesOf(d.id).filter(e=>!e.command&&!e.setting).map(e=>{
       // distance only updates while someone is in range, so once the room is clear its last value is stale
       const stale=e===distanceOf(d.id)&&occupancyOf(d.id)?.value===false;
       const isOcc=OCC.includes(e.deviceClass||'');
@@ -1872,7 +1930,7 @@ function renderCard(){
   if(body._html!==html){body._html=html;body.innerHTML=html;}
   // lights and fans in their own box: the readings above change every second, these only when switched
   const list=appliances(r), swEl=card.querySelector('.rc-sw');
-  const swHtml=list.length?`<div class="ops"><span class="label">Lights and fans</span><ul class="appls">${list.map(a=>applianceRow(a,false)).join('')}</ul>
+  const swHtml=list.length?`<div class="ops"><span class="label">Lights, fans and air</span><ul class="appls">${list.map(a=>applianceRow(a,false)).join('')}</ul>
     ${sw.error?`<p class="note err-note" role="alert">${esc(sw.error)}</p>`:''}</div>`:'';
   if(swEl._html!==swHtml){
     const fk=card.contains(document.activeElement)?document.activeElement.dataset?.sw:null;
@@ -1995,6 +2053,8 @@ function apply(msg){
   else if(msg.type==='entity'){
     const was=live.entities.get(msg.entity.id);
     if(sw.busy.has(msg.entity.id)&&(was?.value!==msg.entity.value||was?.speed!==msg.entity.speed))sw.busy.delete(msg.entity.id);
+    // a fan's mode and speed change together: a mode, or a speed it already had in another mode, is answered by its mode select
+    if(msg.entity.options&&was?.value!==msg.entity.value)for(const e of entitiesOf(msg.entity.device))if(modeOf(e)?.id===msg.entity.id)sw.busy.delete(e.id);
     live.entities.set(msg.entity.id,asReading(msg.entity));seen(msg.entity.at);refreshLogSoon();}
   else if(msg.type==='alarm'){alarm.status=msg.alarm;if(page==='alarm'||page==='settings')loadAlarm();}
   else if(msg.type==='broker')live.brokerUp=msg.connected;
