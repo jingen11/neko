@@ -1,6 +1,6 @@
 import fastifyStatic from "@fastify/static";
 import Fastify from "fastify";
-import { command, device, entity, place, setSpeed, snapshot, start, subscribe } from "./broker.ts";
+import { choose, command, device, entity, place, setMode, setSpeed, snapshot, start, subscribe } from "./broker.ts";
 import { isOpening, isRoom, openings, rooms } from "./areas.ts";
 import { addAway, alarmDevices, alarms, alarmsSince, aways, clearOverride, clearSiren, DAYS, type Day, events, isDate, isTime, onAlarm, periods, removeAway, sessions, setArmed, setDeviceArmed, setPeriods, status } from "./alarm.ts";
 import { config, layout, LOAD_KINDS, saveLayout, type Load } from "./config.ts";
@@ -134,10 +134,11 @@ app.patch<{ Params: { id: string }; Body: { label?: string; room?: string | null
 /**
  * Turn a switch (a wall switch rocker, a plug) or a fan on or off: POST /api/switches/0x54ef44100196dcde/switch_top {"on": true}.
  * A fan with speeds also takes {"speed": 3} (1..its `speeds`), which turns it on at that speed.
+ * A fan with a mode select on its board (an air purifier) also takes {"mode": "Auto"}, which turns it on in that mode.
  * The id is an entity id from /api/state with `command: true`. Answers once the command is sent; the new state
  * arrives on /api/events when the device reports it.
  */
-app.post<{ Params: { node: string; object: string }; Body: { on?: boolean; speed?: number } }>(
+app.post<{ Params: { node: string; object: string }; Body: { on?: boolean; speed?: number; mode?: string } }>(
   "/api/switches/:node/:object",
   {
     schema: {
@@ -145,7 +146,7 @@ app.post<{ Params: { node: string; object: string }; Body: { on?: boolean; speed
         type: "object",
         minProperties: 1,
         additionalProperties: false,
-        properties: { on: { type: "boolean" }, speed: { type: "integer", minimum: 1 } },
+        properties: { on: { type: "boolean" }, speed: { type: "integer", minimum: 1 }, mode: { type: "string", minLength: 1, maxLength: 40 } },
       },
     },
   },
@@ -153,7 +154,17 @@ app.post<{ Params: { node: string; object: string }; Body: { on?: boolean; speed
     const id = `${req.params.node}/${req.params.object}`;
     // the siren follows the alarm (src/siren.ts): it starts on an alarm, and clearing it or disarming stops it
     if (req.params.object === "switch_siren_on") return reply.code(403).send({ error: "the siren follows the alarm: clear it with DELETE /api/alarm/siren (stays armed), or disarm with POST /api/alarm" });
-    const { on, speed } = req.body;
+    const { on, speed, mode } = req.body;
+    // a board's settings have their own route
+    if (entity(id)?.setting) return reply.code(404).send({ error: `"${id}" is a setting (POST /api/settings/${id})` });
+    if (mode !== undefined) {
+      if (on === false || speed !== undefined) return reply.code(400).send({ error: "send a mode on its own: it turns the appliance on" });
+      const m = await setMode(id, mode);
+      if (m === "unknown") return reply.code(404).send({ error: `"${id}" has no modes` });
+      if (m === "range") return reply.code(400).send({ error: `"${id}" has no mode "${mode}"` });
+      if (m === "offline") return reply.code(409).send({ error: "the appliance or the MQTT broker is offline" });
+      return reply.code(202).send(entity(id));
+    }
     // a speed turns the fan on, so "off at speed 3" is just off
     const r = speed !== undefined && on !== false ? await setSpeed(id, speed) : await command(id, on ?? true);
     if (r === "unknown")
@@ -280,10 +291,41 @@ app.get<{ Params: { id: number } }>(
   async (req) => events(req.params.id),
 );
 
-/** Devices with temperature, humidity, CO2 or light history (see climate.ts). */
+/**
+ * Change a setting of an ESPHome board (an entity with `setting: true`): POST /api/settings/air-purifier/child_lock {"on": true},
+ * or {"option": "Quiet"} for a select. Answers once sent; the new value arrives on /api/events.
+ */
+app.post<{ Params: { node: string; object: string }; Body: { on?: boolean; option?: string } }>(
+  "/api/settings/:node/:object",
+  {
+    schema: {
+      body: {
+        type: "object",
+        minProperties: 1,
+        maxProperties: 1,
+        additionalProperties: false,
+        properties: { on: { type: "boolean" }, option: { type: "string", minLength: 1, maxLength: 60 } },
+      },
+    },
+  },
+  async (req, reply) => {
+    const id = `${req.params.node}/${req.params.object}`;
+    const { on, option } = req.body;
+    const e = entity(id);
+    if (!e?.setting) return reply.code(404).send({ error: `no setting "${id}" (see GET /api/state, entities with setting: true)` });
+    if (e.options ? option === undefined : on === undefined) return reply.code(400).send({ error: e.options ? "send an option" : "send on" });
+    const r = e.options ? await choose(id, option!) : await command(id, on!);
+    if (r === "unknown") return reply.code(404).send({ error: `"${id}" can't be set` });
+    if (r === "range") return reply.code(400).send({ error: `"${id}" takes ${e.options?.join(", ")}` });
+    if (r === "offline") return reply.code(409).send({ error: "the board or the MQTT broker is offline" });
+    return reply.code(202).send(entity(id));
+  },
+);
+
+/** Devices with temperature, humidity, CO2, light or PM2.5 history (see climate.ts). */
 app.get("/api/climate", async () => climateDevices());
 
-/** One device's temperature, humidity, CO2 and light over the last `hours` (default 24), averaged so there are at most ~720 points. */
+/** One device's temperature, humidity, CO2, light and PM2.5 over the last `hours` (default 24), averaged so there are at most ~720 points. */
 app.get<{ Params: { device: string }; Querystring: { hours?: number } }>(
   "/api/climate/:device",
   { schema: { querystring: { type: "object", properties: { hours: { type: "integer", minimum: 1, maximum: 24 * 366 } } } } },
@@ -306,7 +348,7 @@ app.get<{ Querystring: { hours?: number } }>(
   },
 );
 
-/** ねこ's tools for the lights and fans, for the Hermes neko profile (see mcp.ts). */
+/** ねこ's tools for the lights, fans and air purifiers, for the Hermes neko profile (see mcp.ts). */
 registerMcp(app);
 
 start(app.log);

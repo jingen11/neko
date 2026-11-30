@@ -4,7 +4,7 @@ The house at a glance on https://dash.home.je-dev.com: a 3D twin of the house (T
 
 ## What it reads
 
-Nothing is hard-coded per sensor. The server subscribes to Home Assistant MQTT discovery (`homeassistant/#`), which ESPHome publishes for every sensor, and builds the device list from that. Zigbee2MQTT devices show up the same way once its `homeassistant` option is on. Shown: `sensor` and `binary_sensor` entities, `switch` entities (a wall switch's rockers, a plug's relay) that can be turned on and off, and `fan` entities (the fan remote board, `sensors/rf-remote.yaml`), which also have a speed. A switch's settings (`entity_category: config`, such as an Aqara rocker's *lock relay*) and Zigbee2MQTT's *permit join* are left out.
+Nothing is hard-coded per sensor. The server subscribes to Home Assistant MQTT discovery (`homeassistant/#`), which ESPHome publishes for every sensor, and builds the device list from that. Zigbee2MQTT devices show up the same way once its `homeassistant` option is on. Shown: `sensor` and `binary_sensor` entities, `switch` entities (a wall switch's rockers, a plug's relay) that can be turned on and off, and `fan` entities (the fan remote board, `sensors/rf-remote.yaml`), which also have a speed. An ESPHome board's selects and `entity_category: config` switches are kept as settings (`setting: true`). A Zigbee switch's settings (such as an Aqara rocker's *lock relay*) and Zigbee2MQTT's *permit join* are left out.
 
 - Online / offline comes from each entity's availability topic (`<board>/status`). An offline board's last reading is never counted as someone being there.
 - `esphome/discover/<board>` gives each board's IP.
@@ -43,7 +43,7 @@ Panels count from the lower x (west) or lower z (front) end of the window. The f
 
 ## Lights and fans
 
-Each switch can be given the appliance it drives, a `light` or a `fan`, with an optional name and its own `room` when it isn't in the switch's (a lobby light wired to the living room's switch). Set it on the **Devices** tab (**Edit label, place or appliances**), or in `layout.json` under `loads`, keyed by the switch's object id (the end of its entity id: `switch_top`, `switch_center`, `switch_bottom` on an Aqara Z1 triple rocker, `switch` on a plug):
+Each switch can be given the appliance it drives, a `light`, a `fan` or a `purifier`, with an optional name and its own `room` when it isn't in the switch's (a lobby light wired to the living room's switch). Set it on the **Devices** tab (**Edit label, place or appliances**), or in `layout.json` under `loads`, keyed by the switch's object id (the end of its entity id: `switch_top`, `switch_center`, `switch_bottom` on an Aqara Z1 triple rocker, `switch` on a plug):
 
 ```json
 "g_floor_living_gang_1": { "label": "Living room switch", "room": "living",
@@ -65,6 +65,15 @@ In the 3D house, a room with a light gets a ceiling lamp that's lit while the li
 A room glows warm while any online presence sensor in it reads occupied; an offline board's last reading is never counted. A device that isn't placed (or names a room that doesn't exist) is listed under **Not placed** in the side panel. Restart after editing.
 
 **Lights on when someone is seen.** When a Frigate camera's Person sensor goes from clear to someone in view while the alarm is armed, `src/personlights.ts` turns on every light assigned to the porch, living room, lobby and dining room that is off. It only acts on that change, so a light turned off by hand stays off while the person is still in view, and nothing is turned off afterwards. Change the rooms with `PERSON_LIGHT_ROOMS` (comma-separated room ids, default `porch,living,lobby,dining`).
+
+## Air purifier
+
+A fan entity given the kind `purifier` (the Levoit on `air-purifier`, see `sensors/`) gets a button per mode besides its speeds, and its row shows its mode and PM2.5. The modes are the options of the select with object id `mode` on the same board; a mode turns it on first. Its other settings (auto mode, display, child lock, light detect) are in its details on the Devices tab. In the 3D house it is a tower on the floor whose ring is lit while it runs. Mode and setting changes never count toward the alarm.
+
+```bash
+curl -X POST localhost:8090/api/switches/air-purifier/air_purifier -H 'content-type: application/json' -d '{"mode":"Auto"}'
+curl -X POST localhost:8090/api/settings/air-purifier/child_lock -H 'content-type: application/json' -d '{"on":true}'
+```
 
 ## Alarm
 
@@ -103,9 +112,9 @@ curl -X POST  localhost:8090/api/switches/0x54ef44100196dcde/switch_top -H 'cont
 curl -X POST  localhost:8090/api/switches/rf-remote/living_room_fan -H 'content-type: application/json' -d '{"speed":3}'
 ```
 
-## Temperature, humidity, CO2 and light
+## Temperature, humidity, CO2, light and PM2.5
 
-Every minute, on the minute, `src/climate.ts` saves the latest temperature, humidity, CO2 and light of each device that has any of them to `climate_readings` in `data/home.db`: one row per device per minute (`device`, `at` in ms, `temperature` °C, `humidity` %, `co2` ppm, `illuminance` lx; null for what a device doesn't have). Sensors are found by their device class (`temperature`, `humidity`, `carbon_dioxide`, `illuminance`). Diagnostic sensors, such as a switch's own chip temperature, aren't recorded. Zigbee sensors only report when a value changes, so a row repeats the last reading until the next one arrives. Nothing is saved while a device is offline or the broker is down, so a gap means "unknown". Today that's the porch sensor (`porch_sensor`) and the living-room board (`living-room`, see `sensors/`); a new sensor is picked up without code changes. CO2 and light were added later: their columns are added to an existing table at startup, and their history starts then.
+Every minute, on the minute, `src/climate.ts` saves the latest temperature, humidity, CO2 and light of each device that has any of them to `climate_readings` in `data/home.db`: one row per device per minute (`device`, `at` in ms, `temperature` °C, `humidity` %, `co2` ppm, `illuminance` lx; null for what a device doesn't have). Sensors are found by their device class (`temperature`, `humidity`, `carbon_dioxide`, `illuminance`). Diagnostic sensors, such as a switch's own chip temperature, aren't recorded. Zigbee sensors only report when a value changes, so a row repeats the last reading until the next one arrives. Nothing is saved while a device is offline or the broker is down, so a gap means "unknown". Today that's the porch sensor (`porch_sensor`) and the living-room board (`living-room`, see `sensors/`); a new sensor is picked up without code changes. PM2.5 (device class `pm25`, the air purifier) is saved the same way in `pm25`, µg/m³. CO2, light and PM2.5 were added later: their columns are added to an existing table at startup, and their history starts then.
 
 The **Climate** tab (thermometer on the rail) charts each one, temperature, humidity, CO2 and light separately (only what the device has), over 24 h, 7 days or 30 days (one switch for every chart), refreshed each minute while the tab is open. Hover a chart to read a value.
 
@@ -125,7 +134,7 @@ sqlite3 data/home.db "SELECT datetime(at/1000,'unixepoch','localtime'), temperat
 | Tool | What it does |
 |---|---|
 | `list_appliances()` | every light and fan: name, kind, room and floor, on/off (and a fan's speed), online or offline |
-| `set_appliance(on?, speed?, id?, room?, kind?, name?)` | switches every appliance matching all the filters given (at least one): `room: "living", kind: "light"` is every light in the living area; `name` matches part of the name. `speed` sets a fan's speed (and turns it on); only fans with speeds are picked then. Says what was switched and what wasn't (an offline switch, a speed it doesn't have) |
+| `set_appliance(on?, speed?, mode?, id?, room?, kind?, name?)` | switches every appliance matching all the filters given (at least one): `room: "living", kind: "light"` is every light in the living area; `name` matches part of the name. `speed` sets a fan's speed (and turns it on); only fans with speeds are picked then. `mode` puts an air purifier in a mode (and turns it on). Says what was switched and what wasn't (an offline switch, a speed it doesn't have) |
 
 Only switches given an appliance on the **Devices** tab are listed; a plug with nothing assigned isn't. There's no key: the dashboard, and so `/mcp`, is only reachable on the tailnet.
 
@@ -165,6 +174,7 @@ Live updates are server-sent events on `/api/events`; `flush_interval -1` sends 
 | `GET /api/areas` | the room and opening ids a device can be put in, read from the 3D model in `public/app.js` |
 | `PATCH /api/devices/:id` | any of `label`, `room`, `opening` (`null` takes it out; a room clears the opening and back), `loads` (`{"switch_top": {"kind": "light", "label": "…"}, "switch_center": null}`: `null` forgets one, switches left out keep theirs). Saved to `layout.json`, live straight away. Rename a device in Zigbee2MQTT or ESPHome, not here |
 | `POST /api/switches/:node/:object` | `{"on": bool}`: turn a switch (an entity with `command: true`) on or off. `202` once sent; the new state follows on `/api/events`. `409` while the switch or broker is offline |
+| `POST /api/settings/:node/:object` | `{"on": bool}` or `{"option": "…"}`: change an ESPHome board's setting (an entity with `setting: true`) |
 | `GET /api/alarm` | armed or not, why (`schedule` / `away` / `manual`), any override, the open session, `ringing` (the siren is sounding), periods and away days |
 | `POST /api/alarm` | `{"armed": bool}`: manual arm or disarm |
 | `DELETE /api/alarm/override` | follow the schedule again |
