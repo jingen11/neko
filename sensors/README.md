@@ -8,6 +8,7 @@ ESPHome configs for the presence units (ESP32-C6 + HMMD mmWave + AM312 PIR), the
 | First floor | `presence-1f.yaml` | `presence-1f` |
 | Fan remote | `rf-remote.yaml` | `rf-remote` |
 | Living-room sensor | `living-room.yaml` | `living-room` |
+| Air purifier | `air-purifier.yaml` | `air-purifier` |
 
 Everything the presence boards share lives in `presence-base.yaml`; each board file only sets its `name` and its IP secret. Change the base and reflash every presence board. The fan remote is its own file.
 
@@ -108,6 +109,20 @@ The SCD40 and BH1750 are set up only at boot: one connected while the board runs
 | `living-room/sensor/illuminance/state` | lx from the BH1750, every 30 s (retained) |
 
 Only CO2 comes from the SCD40. It measures temperature and humidity too, to correct the CO2 reading, but its own warmth makes them read high, so they come from the SHT41, kept a few cm away from the SCD40 and the C6. It calibrates itself on the lowest reading of the week, taken as fresh air (about 420 ppm): air the room out now and then.
+
+## Air purifier (`air-purifier.yaml`)
+
+A Levoit Vital 200S on its own ESP32-C3, reflashed with ESPHome and the [levoit component](https://github.com/tuct/levoit). Its state is the purifier's real one, not a belief like the fan remote's.
+
+| Topic | Payload |
+|---|---|
+| `air-purifier/fan/air_purifier/command` | `ON` / `OFF` |
+| `air-purifier/fan/air_purifier/speed_level/command` | `1`..`4`; also turns it on, in Manual |
+| `air-purifier/select/mode/command` | `Manual`, `Sleep`, `Auto`, `Pet` |
+| `air-purifier/sensor/pm2_5/state` | PM2.5 in µg/m³ (retained) |
+| `air-purifier/sensor/filter_life/state` | % of the filter left (retained) |
+
+Leave it out of the alarm (neko-home, **Settings → Sensors**): going offline while armed would sound the siren. If it can't join the Wi-Fi it opens its own network, `Air purifier`, so it can be fixed without opening it.
 
 ## Setup
 

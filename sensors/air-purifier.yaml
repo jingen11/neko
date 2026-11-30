@@ -1,0 +1,135 @@
+# Air purifier: a Levoit Vital 200S on its own ESP32-C3-SOLO-1, reflashed with ESPHome.
+# The levoit component (github.com/tuct/levoit) talks to the purifier's MCU over UART, so the state here is the
+# purifier's real one: its buttons and Auto mode show up too.
+substitutions:
+  name: air-purifier
+
+esphome:
+  name: ${name}
+  min_version: 2026.6.0
+
+esp32:
+  board: esp32-c3-devkitm-1
+  variant: esp32c3
+  flash_size: 4MB
+  flash_mode: dio          # the stock module's
+  cpu_frequency: 160MHz
+  framework:
+    type: esp-idf
+    sdkconfig_options:
+      CONFIG_FREERTOS_UNICORE: y
+
+external_components:
+  - source:
+      type: git
+      url: https://github.com/tuct/levoit
+      ref: 7f21ee09eaae3ea73fc936fb6b956b9ee15a6cfa   # pinned: 1.8.0 plus later fixes
+    components: [levoit]
+
+logger:
+ota:
+  - platform: esphome
+    password: !secret air_purifier_ota_pw   # the one it was first flashed with
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_pw
+  use_address: !secret air_purifier_ip   # fixed by DHCP reservation; OTA and logs go here
+  power_save_mode: none
+  ap:                      # the board is inside the purifier: a way back in without opening it
+    ssid: "Air purifier"
+    password: !secret wifi_pw
+
+captive_portal:
+
+mqtt:
+  broker: !secret mqtt_broker   # the box's router IP, not the Tailscale one
+  username: ${name}             # its own Mosquitto user, named after the board
+  password: !secret mqtt_pw
+  reboot_timeout: 0s            # the purifier runs fine without the broker
+  # A speed command on its own also turns the purifier on (the fan component only sets the speed).
+  on_message:
+    - topic: ${name}/fan/air_purifier/speed_level/command
+      then:
+        - lambda: |-
+            int speed = atoi(x.c_str());
+            if (speed >= 1 && speed <= 4 && !id(purifier_fan).state) id(purifier_fan).turn_on().set_speed(speed).perform();
+
+uart:
+  - id: uart_mcu
+    tx_pin: GPIO19
+    rx_pin: GPIO18
+    baud_rate: 115200
+
+levoit:
+  id: purifier
+  model: VITAL200S
+
+fan:
+  - platform: levoit
+    levoit: purifier
+    id: purifier_fan
+    name: Air purifier       # -> ${name}/fan/air_purifier/command ON|OFF, .../speed_level/command 1-4
+
+# neko-home leaves out switches marked as settings (entity_category config), and has no selects: these are MQTT only
+select:
+  - platform: levoit
+    levoit: purifier
+    name: Mode               # -> ${name}/select/mode/command  Manual | Sleep | Auto | Pet
+    type: fan_operating_mode
+  - platform: levoit
+    levoit: purifier
+    name: Auto mode          # -> ${name}/select/auto_mode/command
+    type: auto_mode
+
+switch:
+  - platform: levoit
+    levoit: purifier
+    name: Display
+    type: display
+    entity_category: config
+  - platform: levoit
+    levoit: purifier
+    name: Child lock
+    type: child_lock
+    entity_category: config
+  - platform: levoit
+    levoit: purifier
+    name: Light detect
+    type: light_detect
+    entity_category: config
+
+sensor:
+  - platform: levoit
+    levoit: purifier
+    name: PM2.5              # -> ${name}/sensor/pm2_5/state  µg/m³
+    type: pm25
+  - platform: levoit
+    levoit: purifier
+    name: AQI
+    type: aqi
+  - platform: levoit
+    levoit: purifier
+    name: Filter life
+    type: filter_life_left
+
+# Diagnostic, or neko-home's alarm would sound the siren when it turns on. No "Dark detected" here for the same
+# reason: even as a diagnostic it would notify every night while armed.
+binary_sensor:
+  - platform: levoit
+    levoit: purifier
+    name: Filter low
+    type: filter_low
+    entity_category: diagnostic
+
+text_sensor:
+  - platform: levoit
+    levoit: purifier
+    name: MCU version
+    type: mcu_version
+    entity_category: diagnostic
+  - platform: levoit
+    levoit: purifier
+    name: Error              # "Ok" or "Sensor Error"
+    type: error_message
+    entity_category: diagnostic
