@@ -36,6 +36,27 @@ function describe(n: AlarmNotice): { title: string; tags: string; priority: numb
   return { title: `${n.name ?? "Sensor"} on`, tags: "rotating_light", priority: 4 };
 }
 
+/**
+ * A plain notification, from an automation script's notify(). Same ntfy topic as the alarms; no cooldown here
+ * (automations.ts limits how many a script may send). Resolves false when NTFY_URL isn't set or ntfy refuses it.
+ */
+export async function notifyText(title: string, message: string, opts: { priority?: number; tags?: string } = {}): Promise<boolean> {
+  if (!config.ntfyUrl) return false;
+  const res = await fetch(config.ntfyUrl, {
+    method: "POST",
+    headers: {
+      // RFC 2047 so a title can be any text
+      Title: `=?UTF-8?B?${Buffer.from(title).toString("base64")}?=`,
+      Priority: String(opts.priority ?? 3),
+      ...(opts.tags ? { Tags: opts.tags } : {}),
+      Click: config.dashboardUrl,
+    },
+    body: message || title,
+    signal: AbortSignal.timeout(10_000),
+  });
+  return res.ok;
+}
+
 export function notifyAlarm(n: AlarmNotice) {
   if (!config.ntfyUrl) return;
   const { title, tags, priority } = describe(n);

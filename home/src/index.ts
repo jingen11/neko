@@ -6,7 +6,7 @@ import { addAway, alarmDevices, alarms, alarmsSince, aways, clearOverride, clear
 import { config, layout, LOAD_KINDS, saveLayout, type Load } from "./config.ts";
 import { registerMcp } from "./mcp.ts";
 import { setRecording, startFrigate } from "./frigate.ts";
-import { startPersonLights } from "./personlights.ts";
+import { automation, automationLogs, automations, checkCode, createAutomation, deleteAutomation, onAutomation, reference, restartAutomation, startAutomations, updateAutomation } from "./automations.ts";
 import { climateDevices, rainReadings, readings, startClimate } from "./climate.ts";
 
 const app = Fastify({ logger: { level: "info" } });
@@ -30,10 +30,12 @@ app.get("/api/events", (req, reply) => {
   send({ type: "snapshot", ...snapshot(), alarm: status() });
   const off = subscribe(send);
   const offAlarm = onAlarm((alarm) => send({ type: "alarm", alarm }));
+  const offAutomation = onAutomation(send);
   const ping = setInterval(() => reply.raw.write(": ping\n\n"), 25_000);
   req.raw.on("close", () => {
     off();
     offAlarm();
+    offAutomation();
     clearInterval(ping);
   });
 });
@@ -348,13 +350,66 @@ app.get<{ Querystring: { hours?: number } }>(
   },
 );
 
+/**
+ * Automations: scripts that work the house (see AUTOMATIONS.md for what a script can do).
+ *   GET    /api/automations              every script, with whether it runs (state: running | stopped | error, and error)
+ *   POST   /api/automations              {"name", "code", "enabled"?}: a new one, started straight away when enabled
+ *   PATCH  /api/automations/:id          any of name, code, enabled; changing code or enabled restarts it
+ *   POST   /api/automations/:id/restart  start it again, e.g. after it stopped with an error
+ *   DELETE /api/automations/:id          with its log and store
+ *   GET    /api/automations/:id/logs     what it logged and did, newest first (?limit=, ?before=<id> for older)
+ *   GET    /api/automations/reference    AUTOMATIONS.md
+ * Code that doesn't compile is refused with 400 and the line. Changes and log lines also come on /api/events.
+ */
+const automationBody = {
+  type: "object",
+  additionalProperties: false,
+  properties: { name: { type: "string", minLength: 1, maxLength: 80 }, code: { type: "string", maxLength: 100_000 }, enabled: { type: "boolean" } },
+} as const;
+const idParams = { type: "object", properties: { id: { type: "integer" } } } as const;
+
+app.get("/api/automations", async () => automations());
+app.get("/api/automations/reference", async (_req, reply) => reply.type("text/markdown; charset=utf-8").send(reference()));
+app.get<{ Params: { id: number } }>("/api/automations/:id", { schema: { params: idParams } }, async (req, reply) =>
+  automation(req.params.id) ?? reply.code(404).send({ error: "no such automation" }),
+);
+app.post<{ Body: { name: string; code: string; enabled?: boolean } }>(
+  "/api/automations",
+  { schema: { body: { ...automationBody, required: ["name", "code"] } } },
+  async (req, reply) => {
+    const bad = checkCode(req.body.code);
+    if (bad) return reply.code(400).send({ error: bad });
+    return reply.code(201).send(createAutomation(req.body));
+  },
+);
+app.patch<{ Params: { id: number }; Body: { name?: string; code?: string; enabled?: boolean } }>(
+  "/api/automations/:id",
+  { schema: { params: idParams, body: { ...automationBody, minProperties: 1 } } },
+  async (req, reply) => {
+    const bad = req.body.code !== undefined ? checkCode(req.body.code) : null;
+    if (bad) return reply.code(400).send({ error: bad });
+    return updateAutomation(req.params.id, req.body) ?? reply.code(404).send({ error: "no such automation" });
+  },
+);
+app.post<{ Params: { id: number } }>("/api/automations/:id/restart", { schema: { params: idParams } }, async (req, reply) =>
+  restartAutomation(req.params.id) ?? reply.code(404).send({ error: "no such automation" }),
+);
+app.delete<{ Params: { id: number } }>("/api/automations/:id", { schema: { params: idParams } }, async (req, reply) =>
+  deleteAutomation(req.params.id) ? reply.code(204).send() : reply.code(404).send({ error: "no such automation" }),
+);
+app.get<{ Params: { id: number }; Querystring: { limit?: number; before?: number } }>(
+  "/api/automations/:id/logs",
+  { schema: { params: idParams, querystring: { type: "object", properties: { limit: { type: "integer", minimum: 1, maximum: 1000 }, before: { type: "integer" } } } } },
+  async (req) => automationLogs(req.params.id, req.query.limit ?? 100, req.query.before),
+);
+
 /** ねこ's tools for the lights, fans and air purifiers, for the Hermes neko profile (see mcp.ts). */
 registerMcp(app);
 
 start(app.log);
 startFrigate(app.log);
 startClimate(app.log);
-startPersonLights(app.log);
+startAutomations(app.log);
 // Frigate records only while the alarm is armed
 setRecording(status().armed);
 onAlarm((s) => setRecording(s.armed));
