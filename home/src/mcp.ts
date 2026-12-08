@@ -4,6 +4,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { rooms } from "./areas.ts";
 import { command, modeOf, setMode, setSpeed, snapshot } from "./broker.ts";
+import { automation, automationLogs, automations, checkCode, createAutomation, reference, updateAutomation } from "./automations.ts";
 import { LOAD_KINDS } from "./config.ts";
 
 /**
@@ -13,6 +14,8 @@ import { LOAD_KINDS } from "./config.ts";
  *
  *   list_appliances  every light and fan: name, kind, room, on or off, online or not
  *   set_appliance    turn lights or fans on or off, or set a fan's speed, picked by id, or by room, kind and name
+ *   automation_reference / list_automations / get_automation / save_automation
+ *                    read and write automation scripts (automations.ts, AUTOMATIONS.md); no deleting here, that's the dashboard's
  *
  * Only switches given an appliance on the Devices tab are here; a plug with nothing assigned isn't.
  * No key: the dashboard, and so /mcp, is only reachable on the tailnet.
@@ -149,6 +152,55 @@ function build() {
       failed.length ? `Could not switch: ${failed.join("; ")}.` : "",
     ].filter(Boolean).join("\n");
     return done.length ? text(out) : fail(out);
+  });
+
+  server.registerTool("automation_reference", {
+    description: "How to write an automation script: the whole script API (triggers, reading devices, actions) with examples. Read it before save_automation.",
+    annotations: { readOnlyHint: true },
+  }, async () => text(reference()));
+
+  server.registerTool("list_automations", {
+    description: "The automation scripts: id, name, whether each is running, stopped (turned off) or stopped by an error, and the error.",
+    annotations: { readOnlyHint: true },
+  }, async () => {
+    const list = automations();
+    return text(list.length ? list.map((a) => `- [${a.id}] ${a.name}: ${a.state}${a.error ? ` (${a.error})` : ""}`).join("\n") : "No automations yet.");
+  });
+
+  server.registerTool("get_automation", {
+    description: "One automation script's code and its latest log lines (what it logged, switched, and any errors), newest first.",
+    inputSchema: { id: z.number().int().describe("The automation's id from list_automations"), logLines: z.number().int().min(0).max(200).optional().describe("How many log lines, default 30") },
+    annotations: { readOnlyHint: true },
+  }, async ({ id, logLines }) => {
+    const a = automation(id);
+    if (!a) return fail(`No automation ${id}.`);
+    const logs = automationLogs(id, logLines ?? 30).map((l) => `${new Date(l.at).toLocaleString("sv-SE")} ${l.level}: ${l.message}`);
+    return text(`[${a.id}] ${a.name}: ${a.state}${a.error ? ` (${a.error})` : ""}\n\n\`\`\`js\n${a.code}\n\`\`\`\n\nLog:\n${logs.join("\n") || "(empty)"}`);
+  });
+
+  server.registerTool("save_automation", {
+    description:
+      "Create an automation script (leave out id) or change one (give its id): its name, its JavaScript code (the whole script, " +
+      "see automation_reference), or whether it runs. Saving code or turning it on (re)starts it. Code that doesn't compile is refused " +
+      "with the line. Check get_automation's log afterwards for errors. Say what it will do before saving a new one.",
+    inputSchema: {
+      id: z.number().int().optional().describe("An existing automation's id; leave out to create one"),
+      name: z.string().min(1).max(80).optional().describe("What to call it; needed to create one"),
+      code: z.string().max(100_000).optional().describe("The whole script; needed to create one"),
+      enabled: z.boolean().optional().describe("false stops it and keeps it stopped, true runs it"),
+    },
+    annotations: { destructiveHint: false },
+  }, async ({ id, name, code, enabled }) => {
+    const bad = code !== undefined ? checkCode(code) : null;
+    if (bad) return fail(`Not saved, the code doesn't compile: ${bad}`);
+    if (id === undefined) {
+      if (!name || code === undefined) return fail("To create one, give a name and the code.");
+      const a = createAutomation({ name, code, enabled });
+      return text(`Saved as automation ${a.id}, ${a.state}.`);
+    }
+    if (name === undefined && code === undefined && enabled === undefined) return fail("Nothing to change: give a name, code or enabled.");
+    const a = updateAutomation(id, { name, code, enabled });
+    return a ? text(`Saved automation ${a.id}, ${a.state}${a.error ? ` (${a.error})` : ""}.`) : fail(`No automation ${id}.`);
   });
 
   return server;

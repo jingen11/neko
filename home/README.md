@@ -64,7 +64,35 @@ In the 3D house, a room with a light gets a ceiling lamp that's lit while the li
 
 A room glows warm while any online presence sensor in it reads occupied; an offline board's last reading is never counted. A device that isn't placed (or names a room that doesn't exist) is listed under **Not placed** in the side panel. Restart after editing.
 
-**Lights on when someone is seen.** When a Frigate camera's Person sensor goes from clear to someone in view while the alarm is armed, `src/personlights.ts` turns on every light assigned to the porch, living room, lobby and dining room that is off. It only acts on that change, so a light turned off by hand stays off while the person is still in view, and nothing is turned off afterwards. Change the rooms with `PERSON_LIGHT_ROOMS` (comma-separated room ids, default `porch,living,lobby,dining`).
+**Lights on when someone is seen.** While the alarm is armed, when a Frigate camera's Person sensor goes from clear to someone in view, every light assigned to the porch, living room, lobby and dining room that is off is turned on. It only acts on that change, so a light turned off by hand stays off while the person is still in view, and nothing is turned off afterwards. This is the *Person lights* automation (below): change its rooms there.
+
+## Automations
+
+Automations are short JavaScript scripts that run on the server: when something changes, at a time or every so often, read the devices and do things (switch lights and fans, set the purifier's mode, send a notification, arm the alarm).
+
+```js
+at("19:00", () => turnOn("Porch light"));
+on("Ground floor sensor/Occupied", false, { for: "10m" }, () => turnOff(lights("living")));
+```
+
+**[AUTOMATIONS.md](AUTOMATIONS.md) is the script API**: every trigger and what its callback is given, naming devices, actions, limits and examples. It is also served at `/api/automations/reference`, and ねこ can read it and write scripts through its MCP tools (`list_automations`, `get_automation`, `save_automation`, `automation_reference`).
+
+`src/automations.ts` keeps the scripts in `data/home.db` (`automations`, with each one's log in `automation_logs` and its `store` in `automation_store`) and runs each enabled one in its own worker thread (`src/automation-worker.ts`). Scripts start once the broker has connected. Saving a script restarts it. A script that throws keeps running and logs the error with its line. One is stopped, with the reason shown as its error, if it doesn't compile at the top level, stops answering for 20 s (an endless loop) or does more than 60 actions in a minute (a trigger and an action setting each other off). Every action a script takes is logged. Values replayed by the broker on (re)connect never trigger anything.
+
+The first time the table is made it gets one script, *Person lights*, which replaces `src/personlights.ts` (its rooms come from `PERSON_LIGHT_ROOMS` if that is still set then; after that, edit the script).
+
+```bash
+curl localhost:8090/api/automations
+curl -X POST  localhost:8090/api/automations   -H 'content-type: application/json' -d '{"name":"Porch light","code":"at(\"19:00\", () => turnOn(\"Porch light\"));"}'
+curl -X PATCH localhost:8090/api/automations/2 -H 'content-type: application/json' -d '{"enabled":false}'
+curl -X POST  localhost:8090/api/automations/2/restart
+curl         'localhost:8090/api/automations/2/logs?limit=50'
+curl -X DELETE localhost:8090/api/automations/2
+```
+
+Code that doesn't compile is refused (400, with the line). Script changes and log lines are also sent on `/api/events` (`automation`, `automation-removed`, `automation-log`).
+
+A script runs with the server's permissions, and the dashboard has no login: anyone on the tailnet can edit scripts. The script only sees the API in AUTOMATIONS.md (no `require`, `process`, files, network or `eval`), but Node's vm isn't a hard sandbox.
 
 ## Air purifier
 
