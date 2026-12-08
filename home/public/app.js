@@ -1840,6 +1840,291 @@ function bindAlarm(){
   const note=panel.querySelector('#away-note');
   if(note)note.oninput=()=>{picker.note=note.value;};
 }
+/* ---------- Automations tab: the scripts (src/automations.ts), an editor for one, and its log ----------
+   The editor is CodeMirror, loaded from esm.sh the first time a script is opened; if that fails, a plain text box.
+   Its host is marked data-keep so the live redraws (morph) never touch it. */
+const auto={list:null,error:null,busy:false,open:null,saved:null,draft:null,dirty:false,codeErr:null,msg:null,
+  logs:[],logsMore:false,logsLoading:false,refOpen:false,editor:null,editorFor:null,editorState:'none'};
+const LOG_PAGE=200;
+async function autoApi(path,opts={}){
+  const r=await fetch('api/automations'+path,{...opts,headers:opts.body?{'content-type':'application/json'}:{}});
+  if(r.status===204)return null;
+  const j=await r.json().catch(()=>null);
+  if(!r.ok)throw new Error(j?.error||j?.message||`HTTP ${r.status}`);
+  return j;
+}
+async function loadAutomations(){
+  try{auto.list=await autoApi('');auto.error=null;}catch(err){auto.error=`Couldn't load the automations: ${err.message}`;}
+  render();
+}
+const autoById=id=>auto.list?.find(a=>a.id===id)||null;
+const STARTER=`// Runs once when saved: set up triggers here. The reference is below the log.
+// at("19:00", () => turnOn("Porch light"));
+`;
+function openAutomation(id){
+  if(id===auto.open)return;
+  if(!leaveEditor())return;
+  const a=id==='new'?null:autoById(id);
+  auto.open=id; auto.saved=a?{name:a.name,code:a.code}:{name:'',code:STARTER}; auto.draft={...auto.saved,name:a?a.name:'New automation'};
+  auto.dirty=!a; auto.codeErr=null; auto.msg=null; auto.logs=[]; auto.logsMore=false;
+  if(a)loadLogs();
+  panel.scrollTop=0; render();
+}
+/** close the editor; false when there are unsaved changes and the user wants to keep them */
+function leaveEditor(){
+  if(auto.open===null)return true;
+  if(auto.dirty&&!confirm(`Discard the unsaved changes to "${auto.draft.name}"?`))return false;
+  auto.editor?.destroy(); auto.editor=null; auto.editorFor=null; auto.editorState='none';
+  auto.open=null; auto.dirty=false; auto.codeErr=null; auto.msg=null;
+  return true;
+}
+addEventListener('beforeunload',e=>{if(auto.dirty)e.preventDefault();});
+async function loadLogs(older=false){
+  const id=auto.open; if(typeof id!=='number'||auto.logsLoading)return;
+  auto.logsLoading=true; render();
+  try{
+    const before=older&&auto.logs.length?`&before=${auto.logs.at(-1).id}`:'';
+    const items=await autoApi(`/${id}/logs?limit=${LOG_PAGE}${before}`);
+    if(auto.open!==id)return;
+    auto.logs=older?[...auto.logs,...items]:items; auto.logsMore=items.length===LOG_PAGE;
+  }catch(err){auto.msg={err:true,text:`Couldn't load the log: ${err.message}`};}
+  finally{auto.logsLoading=false;render();}
+}
+function setDraft(patch){
+  Object.assign(auto.draft,patch);
+  auto.dirty=auto.open==='new'||auto.draft.name!==auto.saved.name||auto.draft.code!==auto.saved.code;
+  if(patch.code!==undefined)auto.codeErr=null;
+  render();
+}
+async function autoDo(fn){
+  if(auto.busy)return; auto.busy=true; auto.msg=null; render();
+  try{await fn();}catch(err){auto.msg={err:true,text:err.message};}
+  auto.busy=false; render();
+}
+const upsert=a=>{if(!auto.list)return;const i=auto.list.findIndex(x=>x.id===a.id);if(i<0)auto.list.push(a);else auto.list[i]=a;auto.list.sort((x,y)=>x.name.localeCompare(y.name,undefined,{sensitivity:'base'})||x.id-y.id);};
+function saveAutomation(){
+  const name=auto.draft.name.trim();
+  if(!name){auto.msg={err:true,text:'Give it a name.'};render();return;}
+  autoDo(async()=>{
+    const isNew=auto.open==='new', code=auto.draft.code;
+    const body=isNew?{name,code}:{...(name!==auto.saved.name?{name}:{}),...(code!==auto.saved.code?{code}:{})};
+    if(!isNew&&!Object.keys(body).length){auto.dirty=false;return;}
+    let a;
+    try{a=await autoApi(isNew?'':`/${auto.open}`,{method:isNew?'POST':'PATCH',body:JSON.stringify(body)});}
+    catch(err){if(/^line \d+/.test(err.message)){auto.codeErr=err.message;markLine(+err.message.match(/^line (\d+)/)[1]);return;}throw err;}
+    upsert(a);
+    if(isNew){auto.open=a.id;auto.editorFor=a.id;}
+    auto.saved={name:a.name,code:a.code}; auto.draft={...auto.saved}; auto.dirty=false; auto.codeErr=null;
+    auto.msg={text:body.code!==undefined||isNew?(a.enabled?'Saved and restarted.':'Saved. It is turned off, so it isn’t running.'):'Saved.'};
+    if(isNew)loadLogs();
+  });
+}
+function markLine(n){
+  const v=auto.editor; if(!v||!v.state)return;
+  const line=v.state.doc.line(Math.min(Math.max(1,n),v.state.doc.lines));
+  v.dispatch({selection:{anchor:line.from,head:line.to},scrollIntoView:true}); v.focus();
+}
+
+/* the editor */
+const CM_DEPS='deps=@codemirror/state@6.7.6,@codemirror/view@6.44.2,@codemirror/language@6.13.1,@codemirror/autocomplete@6.20.4,@codemirror/commands@6.11.2';
+let cmLib=null;
+const loadCM=()=>cmLib??=Promise.all([
+  import(`https://esm.sh/codemirror@6.0.2?${CM_DEPS}`),
+  import(`https://esm.sh/@codemirror/lang-javascript@6.2.5?${CM_DEPS}`),
+]).then(([cm,js])=>({...cm,...js}));
+function mountEditor(){
+  const host=panel.querySelector('#cm-host');
+  if(!host||auto.open===null)return;
+  if(auto.editorFor===auto.open&&host.firstChild)return;
+  auto.editor?.destroy(); auto.editor=null; host.textContent='';
+  const id=auto.open; auto.editorFor=id;
+  // ⌘S / Ctrl+S saves, from CodeMirror or the plain box; caught on the host so neither has to know
+  host.onkeydown=e=>{if((e.metaKey||e.ctrlKey)&&!e.altKey&&e.key.toLowerCase()==='s'){e.preventDefault();if(auto.dirty&&!auto.busy)saveAutomation();}};
+  if(auto.editorState==='failed'){plainEditor(host);return;}
+  auto.editorState='loading'; host.innerHTML='<p class="note cm-wait">Loading the editor…</p>';
+  loadCM().then(({EditorView,basicSetup,javascript,javascriptLanguage})=>{
+    if(auto.open!==id||!host.isConnected)return;
+    host.textContent='';
+    auto.editor=new EditorView({parent:host,doc:auto.draft.code,extensions:[
+      basicSetup,javascript(),javascriptLanguage.data.of({autocomplete:scriptCompletions}),
+      EditorView.updateListener.of(u=>{if(u.docChanged)setDraft({code:u.state.doc.toString()});}),
+      EditorView.lineWrapping,
+      EditorView.contentAttributes.of({'aria-label':'Script'}),
+    ]});
+    auto.editorState='ready'; render();
+  }).catch(err=>{
+    console.warn('code editor:',err); auto.editorState='failed'; cmLib=null;
+    if(auto.open===id&&host.isConnected)plainEditor(host);
+    render();
+  });
+}
+function plainEditor(host){
+  host.textContent='';
+  const t=document.createElement('textarea');
+  t.className='field mono cm-plain'; t.spellcheck=false; t.value=auto.draft.code; t.setAttribute('aria-label','Script');
+  t.oninput=()=>setDraft({code:t.value});
+  host.appendChild(t);
+  auto.editor={destroy(){},focus(){t.focus();},state:null};
+}
+
+/* what the editor suggests: device names inside the quotes of a call that takes one, the script API elsewhere */
+const NAME_CALL=/\b(on|state|entity|online|turnOn|turnOff|toggle|setSpeed|setMode|setSetting|onOffline|onOnline)\(\s*\[?(?:\s*["'`][^"'`]*["'`]\s*,)*\s*["'`][^"'`]*$/;
+function nameOptions(device){
+  const out=new Map();
+  for(const d of live.devices.values()){
+    if(device){out.set(d.label,{label:d.label,detail:d.id,type:'variable'});continue;}
+    for(const e of entitiesOf(d.id)){
+      if(e.diagnostic||objOf(e)==='switch_siren_on')continue;
+      const l=loadOf(e);
+      if(l?.label)out.set(l.label,{label:l.label,detail:`${KIND[l.kind]?.name||l.kind} · ${ROOM_BY_ID[l.room||d.room]?.name||d.label}`,type:'variable',boost:2});
+      const full=`${d.label}/${e.name}`, v=e.value===null||e.value===undefined?'no reading':`${e.value}${e.unit?' '+e.unit:''}`;
+      out.set(full,{label:full,detail:v,type:'text'});
+    }
+  }
+  return [...out.values()];
+}
+function scriptCompletions(ctx){
+  const line=ctx.state.doc.lineAt(ctx.pos), before=line.text.slice(0,ctx.pos-line.from);
+  const m=before.match(NAME_CALL);
+  if(m){const q=before.search(/["'`][^"'`]*$/);
+    return {from:line.from+q+1,options:nameOptions(m[1]==='onOffline'||m[1]==='onOnline'),validFor:/^[^"'`]*$/};}
+  if(/["'`][^"'`]*$/.test(before))return null;
+  const w=ctx.matchBefore(/[\w.]+/);
+  if(!w||(w.from===w.to&&!ctx.explicit))return null;
+  return {from:w.from,options:SCRIPT_API.flatMap(([,items])=>items).map(([sig,gets,what])=>({label:sig.match(/^[\w.]+/)[0],detail:sig.slice(sig.match(/^[\w.]+/)[0].length),info:gets?`${what} Callback gets ${gets}.`:what,type:'function'})),validFor:/^[\w.]*$/};
+}
+
+/* the quick reference under the log; AUTOMATIONS.md has the whole of it */
+const SCRIPT_API=[
+  ['Triggers',[
+    ['on(name, callback)','(value, previous, change)','Every change of its value.'],
+    ['on(name, match, callback)','(value, previous, change)','When it becomes match: a value like true or "Auto", or a test like v => v > 1000.'],
+    ['on(name, match, { for: "10m" }, callback)','(value, previous, change)','Once it has matched for that long.'],
+    ['at("HH:MM", [days], callback)','(now)','At a time. Days: "weekdays", "weekends", "mon,fri" or ["sat","sun"].'],
+    ['every("5m", callback)','(now)','Again and again, at least 1 s apart.'],
+    ['onAlarm(callback)','(armed, status)','The alarm armed or disarmed.'],
+    ['onOffline([device], callback)','(device)','A device went offline; leave out the device for any.'],
+    ['onOnline([device], callback)','(device)','A device came back.'],
+  ]],
+  ['Reading',[
+    ['state(name)','','Its value now: true/false, a number or text; null before it reports.'],
+    ['entity(name)','','Everything about it: label, room, unit, value, online…'],
+    ['online(name)','','Whether its device is online.'],
+    ['lights(...rooms)','','The lights in those rooms (all with none). Also fans(), purifiers(), appliances().'],
+    ['cameras()','','Each camera’s Person sensor.'],
+  ]],
+  ['Actions',[
+    ['turnOn(names)','','Switch on one name or a list. Also turnOff(), toggle().'],
+    ['setSpeed(names, speed)','','A fan’s speed, from 1; turns it on.'],
+    ['setMode(names, mode)','','The air purifier’s mode: Manual, Sleep, Auto or Pet.'],
+    ['setSetting(name, value)','','A board setting: true/false or an option.'],
+    ['notify(title, [message], [{ priority }])','','A push notification; priority 1 to 5.'],
+    ['alarm.arm()','','Or alarm.disarm(). Read alarm.armed, alarm.away, alarm.ringing.'],
+  ]],
+  ['Helpers',[
+    ['wait("5m")','','await it to pause this callback.'],
+    ['between("22:00", "06:00")','','Whether the clock is in that span.'],
+    ['isDay("weekdays")','','Whether today is one of those days.'],
+    ['log(...values)','','A line in the log.'],
+    ['store.set(key, value)','','Kept across restarts; store.get(key) reads it back.'],
+  ]],
+];
+function referenceHtml(){
+  return `<article class="panel-card auto-ref">
+    <p class="note">Name things as on the Devices tab: an appliance (<code>"Porch light"</code>) or <code>"Device/Reading"</code> (<code>"Living room board/CO2"</code>). The editor suggests them inside the quotes.</p>
+    ${SCRIPT_API.map(([group,items])=>`<h3 class="ref-group">${group}</h3><dl class="ref">${items.map(([sig,gets,what])=>
+      `<dt><code>${esc(sig)}</code></dt><dd>${esc(what)}${gets?` Callback gets <code>${esc(gets)}</code>.`:''}</dd>`).join('')}</dl>`).join('')}
+    <p class="note"><code>change</code> has the entity’s <code>label</code>, <code>deviceLabel</code>, <code>room</code>, <code>unit</code>, <code>previous</code> and <code>at</code>. <a href="api/automations/reference" target="_blank" rel="noopener">The full reference</a> has every field, the limits and examples.</p>
+  </article>`;
+}
+
+/* the page */
+const AUTO_WORD={running:'Running',stopped:'Off',error:'Stopped'};
+function autoStatus(a){return `<span class="status${a.state==='running'?' up':a.state==='error'?' down':''}">${AUTO_WORD[a.state]}</span>`;}
+function autoSummary(list){
+  if(!list.length)return 'Scripts that work the house';
+  const run=list.filter(a=>a.state==='running').length, bad=list.filter(a=>a.state==='error').length;
+  return [`${run} of ${list.length} running`,bad?`${bad} stopped by an error`:''].filter(Boolean).join(' · ');
+}
+function automationsHtml(){
+  if(auto.open!==null)return autoEditorHtml();
+  const list=auto.list;
+  if(!list)return `${headHtml('Automations','Scripts that work the house')}${auto.error
+    ?`<div class="empty" role="alert">${esc(auto.error)} <button class="btn ghost inline" data-act="auto-reload">Try again</button></div>`
+    :'<p class="empty">Loading…</p>'}`;
+  const rows=list.map(a=>`<li><button class="row auto-row${a.state==='error'?' bad':''}" data-act="auto-open" data-id="${a.id}">
+      <span class="ico${a.state==='running'?'':' off'}">${IMG('automation')}</span>
+      <span><span class="name">${esc(a.name)}</span><span class="read">${a.state==='error'?esc(a.error||'Stopped by an error'):a.state==='stopped'?'Turned off':`Saved ${ago(a.updatedAt)}`}</span></span>
+      ${autoStatus(a)}</button></li>`).join('');
+  return `${headHtml('Automations',autoSummary(list))}
+    <div class="actions"><button class="btn primary" data-act="auto-new">New automation</button></div>
+    ${auto.error?`<p class="note err-note" role="alert">${esc(auto.error)}</p>`:''}
+    ${rows?`<ul class="rows">${rows}</ul>`:'<p class="empty">No automations yet. A script can switch lights and fans at set times, when a sensor changes, or when the alarm arms.</p>'}`;
+}
+function autoEditorHtml(){
+  const a=typeof auto.open==='number'?autoById(auto.open):null, isNew=auto.open==='new', dis=auto.busy?' disabled':'';
+  if(!isNew&&!a)return `${headHtml('Automations','')}<p class="empty">This automation was deleted. <button class="btn ghost inline" data-act="auto-back">Back to the list</button></p>`;
+  const state=isNew?'<span class="status">Not saved yet</span>':autoStatus(a);
+  const why=a?.state==='error'?`<p class="note err-note" role="alert">${esc(a.error)}. Fix it and save, or restart it.</p>`
+    :a?.state==='stopped'?'<p class="note">Turned off: its triggers don’t run.</p>':'';
+  const logs=auto.logs.map(l=>{const d=new Date(l.at),today=new Date().toDateString()===d.toDateString();
+    return `<li class="log-line ${l.level}"><time class="mono" datetime="${d.toISOString()}">${today?'':d.toLocaleDateString(undefined,{day:'numeric',month:'short'})+' '}${d.toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit',second:'2-digit'})}</time><span>${esc(l.message)}</span></li>`;}).join('');
+  return `<div class="auto-top">
+      <button class="btn ghost back" data-act="auto-back">‹ Automations</button>
+      <div class="auto-title"><h1>${esc(auto.draft.name||'Untitled')}${auto.dirty?' <span class="dirty" title="Unsaved changes">·</span>':''}</h1>${state}</div>
+    </div>
+    <article class="panel-card auto-edit">
+      <label class="auto-name"><span class="label">Name</span><input class="field" id="auto-name" maxlength="80" value="${esc(auto.draft.name)}"></label>
+      <div class="auto-why">${why}</div>
+      <div class="cm-host" id="cm-host" data-keep></div>
+      <div class="auto-msg" aria-live="polite">${auto.codeErr?`<p class="note err-note" role="alert">Not saved: ${esc(auto.codeErr)}</p>`
+        :auto.msg?`<p class="note${auto.msg.err?' err-note':''}">${esc(auto.msg.text)}</p>`:''}</div>
+      <div class="actions">
+        <button class="btn primary" data-act="auto-save"${auto.dirty?dis:' disabled'}>${isNew?'Save and run':'Save'}</button>
+        ${auto.dirty&&!isNew?`<button class="btn ghost" data-act="auto-revert"${dis}>Discard changes</button>`:''}
+        ${a?`<button class="btn" data-act="auto-toggle"${dis}>${a.enabled?'Turn off':'Turn on'}</button>`:''}
+        ${a?.enabled?`<button class="btn ghost" data-act="auto-restart"${dis}>Restart</button>`:''}
+        ${a?`<button class="btn ghost danger" data-act="auto-delete"${dis}>Delete</button>`:''}
+      </div>
+      <p class="note">${navigator.platform?.startsWith('Mac')?'⌘':'Ctrl+'}S saves. Saving the code restarts the script.</p>
+    </article>
+    <h2 class="section">Log</h2>
+    ${isNew?'<p class="empty">Its log starts when it’s saved: what it logs, every action, and any error with its line.</p>'
+      :logs?`<ol class="auto-log" role="log" aria-label="Log, newest first">${logs}</ol>${auto.logsMore?`<button class="btn ghost more" data-act="auto-more"${auto.logsLoading?' disabled':''}>Show older</button>`:''}`
+      :`<p class="empty">${auto.logsLoading?'Loading…':'Nothing logged yet.'}</p>`}
+    <h2 class="section">Script reference</h2>
+    <button class="btn ghost ref-toggle" data-act="auto-ref" aria-expanded="${auto.refOpen}">${auto.refOpen?'Hide the reference':'Show triggers, callbacks and actions'}</button>
+    ${auto.refOpen?referenceHtml():''}`;
+}
+function bindAutomations(){
+  panel.querySelectorAll('[data-act]').forEach(b=>b.onclick=()=>{
+    const act=b.dataset.act, id=auto.open;
+    if(act==='auto-open')openAutomation(+b.dataset.id);
+    else if(act==='auto-new')openAutomation('new');
+    else if(act==='auto-back'){if(leaveEditor()){loadAutomations();render();}}
+    else if(act==='auto-reload')loadAutomations();
+    else if(act==='auto-save')saveAutomation();
+    else if(act==='auto-revert'){auto.draft={...auto.saved};auto.dirty=false;auto.codeErr=null;auto.editor?.destroy();auto.editor=null;auto.editorFor=null;render();}
+    else if(act==='auto-toggle')autoDo(async()=>{const a=autoById(id);const r=await autoApi(`/${id}`,{method:'PATCH',body:JSON.stringify({enabled:!a.enabled})});upsert(r);});
+    else if(act==='auto-restart')autoDo(async()=>{upsert(await autoApi(`/${id}/restart`,{method:'POST'}));auto.msg={text:'Restarted.'};});
+    else if(act==='auto-delete'){const a=autoById(id);
+      if(a&&confirm(`Delete "${a.name}"? Its log and stored values go with it.`))autoDo(async()=>{await autoApi(`/${id}`,{method:'DELETE'});
+        auto.list=auto.list.filter(x=>x.id!==id);auto.dirty=false;leaveEditor();});}
+    else if(act==='auto-more')loadLogs(true);
+    else if(act==='auto-ref'){auto.refOpen=!auto.refOpen;render();}
+  });
+  const name=panel.querySelector('#auto-name');
+  if(name)name.oninput=()=>setDraft({name:name.value});
+  mountEditor();
+}
+/** live: a script's state, a script gone, a log line */
+function applyAutomation(msg){
+  if(msg.type==='automation')upsert(msg.automation);
+  else if(msg.type==='automation-removed'){if(auto.list)auto.list=auto.list.filter(a=>a.id!==msg.id);}
+  else if(msg.type==='automation-log'&&msg.log.automationId===auto.open&&!auto.logs.some(l=>l.id===msg.log.id)){
+    auto.logs.unshift(msg.log); if(auto.logs.length>1000)auto.logs.length=1000;}
+}
+
 /* The panel is patched in place, not replaced: replacing it (innerHTML) under a scrolling list jumps the scroll back,
    and swaps buttons out from under a click. Elements are matched by position, so an unchanged page touches nothing. */
 function morph(el,html){
@@ -1853,6 +2138,7 @@ function patchKids(a,b){
 }
 function patchNode(a,b){
   if(a.nodeType!==b.nodeType||a.nodeName!==b.nodeName){a.replaceWith(b);return;}
+  if(a.nodeType===1&&a.hasAttribute('data-keep')&&b.hasAttribute('data-keep'))return; // owned by its own code (the script editor)
   if(a.nodeType!==1){if(a.nodeValue!==b.nodeValue)a.nodeValue=b.nodeValue;return;}
   for(const {name} of [...a.attributes])if(!b.hasAttribute(name))a.removeAttribute(name);
   for(const {name,value} of [...b.attributes])if(a.getAttribute(name)!==value)a.setAttribute(name,value);
@@ -1867,6 +2153,15 @@ function renderPanel(){
   const f=document.activeElement, fid=f&&panel.contains(f)?(f.dataset?.id||f.dataset?.room||f.dataset?.sw||f.dataset?.tab||(f.classList.contains('dev-row')?f.dataset.dev:null)||f.dataset?.roomcard):null;
   // the device search: typing redraws the list under it, so put the caret back where it was
   const caret=f&&f.id==='dev-q'&&panel.contains(f)?[f.selectionStart,f.selectionEnd]:null;
+  panel.classList.toggle('wide',page==='automations');
+  if(page==='automations'){
+    const html=automationsHtml();
+    if(panel._html!==html){panel._html=html; morph(panel,html);}
+    bindAutomations();
+    if(f?.dataset?.act&&!panel.contains(f)){const q=[['act',f.dataset.act],['id',f.dataset.id]].filter(([,v])=>v).map(([k,v])=>`[data-${k}="${CSS.escape(v)}"]`).join('');
+      panel.querySelector(q)?.focus();}
+    return;
+  }
   if(page==='alarm'||page==='settings'){
     // a form being filled in survives live updates; the page redraws only when its content changes
     const typing=f&&panel.contains(f)&&f.matches('input');
@@ -2031,7 +2326,9 @@ document.getElementById('zoom-in').onclick=()=>zoom(.75);
 document.getElementById('zoom-out').onclick=()=>zoom(1/.75);
 document.getElementById('reset').onclick=()=>{sel=null;const p=PRESET[view];flyTo(p.pos,p.tgt);render();};
 function goPage(p){
+  if(page==='automations'&&p!=='automations'&&!leaveEditor())return;
   page=p;
+  if(p==='automations')loadAutomations();
   if(p==='alarm'||p==='settings')loadAlarm();
   if(p==='climate')loadClimate();
   document.querySelectorAll('button.rail-btn').forEach(x=>x.dataset.page===p?x.setAttribute('aria-current','page'):x.removeAttribute('aria-current'));
@@ -2058,6 +2355,7 @@ function apply(msg){
     live.entities.set(msg.entity.id,asReading(msg.entity));seen(msg.entity.at);refreshLogSoon();}
   else if(msg.type==='alarm'){alarm.status=msg.alarm;if(page==='alarm'||page==='settings')loadAlarm();}
   else if(msg.type==='broker')live.brokerUp=msg.connected;
+  else if(msg.type.startsWith('automation'))applyAutomation(msg);
   render();
 }
 function connect(){
