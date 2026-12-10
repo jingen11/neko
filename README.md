@@ -124,6 +124,17 @@ The model runs as its own service, `neko-embed` (llama.cpp `llama-server --embed
 
 It is only in the `default` Hermes profile (`mcp_servers.textbook`: `command: node`, `args: [<repo>/textbook/src/index.ts]`). Hermes starts it, so after adding lessons, restart the gateway (`sudo hermes gateway restart`). ねこ (`neko`) and grammar questions (`pro`) don't have it; casual questions in the Ask box can check the book and cite lesson and page. Setup: `cd textbook && npm install && npm run index`; test with `hermes mcp test textbook`. `lesson_vocab` with `through` lists at most the latest 300 words, so it fits the local model's context.
 
+### Verb forms (flash cards)
+
+The **Verb forms** panel is a daily flash-card test of verb conjugation. Each card shows a verb in its ます form (with furigana and the word list's Chinese) and a form to put it in. Type the answer and press Enter; kana or kanji both count. The result shows the form, what changed (`く → いて · Group 1`, or the exception: 行って, ある → ない) and a **Listen** button. **I was right** counts a wrong answer as right, for when you used another kanji for the same word.
+
+- **Verbs** come from the textbook's word lists (`data/textbook/`, `NEKO_TEXTBOOK_DIR`), read once when neko starts: 动1 / 动2 / 动3 in ます form, with `勉強～` read as 勉強します. Honorific and humble verbs (第47–48課) are left out. Restart neko after editing the word lists.
+- **Forms** follow the lessons that teach them: て形 14, ない形 19, 基本形 20, た形 21, なかった形 22, 命令形 29, 意志形 30, ば形 37, 可能形 38, 受身形 41, 使役形 43. Only verbs and forms up to your lesson (`lesson:` in `Notes/Textbook.md`, as for Hermes's `where_am_i`) come up, so passive appears by itself when you move to 第41課. Without that file, every lesson counts.
+- **Checking** is by rule in code (`server/src/conjugate.ts`), not by a model: instant and always the same. The colloquial ら抜き potential (食べれる) is named but not counted. Verbs that aren't done on purpose (降る, 壊れる, 分かる…) don't come up in imperative, volitional or potential; states like ある and 分かる don't come up in passive or causative either.
+- **A round** is 20 cards a day, dealt on the first visit of the day and kept, so a refresh or another device carries on. Up to half are cards due again; the rest are new pairs of verb and form, the forms from the last 8 lessons twice as often. A missed card comes back once at the end of the round; the score counts first tries. **10 more** deals another round after that.
+- **Schedule:** five boxes (Leitner). A miss puts the card in box 1, due tomorrow; each right answer moves it up a box, due again in 2, 4, 8, 16, then 32 days.
+- **Records:** when a round is finished, it is appended to the day's note (score by form, each miss with your answer, second tries) and it feeds ねこ once, like a sentence. The rounds and the schedule are in neko's SQLite (`verb_rounds`, `verb_cards`, `verb_schedule`); `npm run reset-records -- --pet` clears them.
+
 ### Weekly review (Hermes cron)
 
 A Hermes cron job, "neko weekly Japanese review", runs **Sundays at 20:00** (`HERMES_TIMEZONE=Asia/Kuala_Lumpur` in `~/.hermes/.env`) on the local model. It reads the week's daily notes and writes `~/vault/Japanese/Notes/Weekly/<date>.md`: the week in numbers, 2–3 focus grammar points with your own wrong sentences and new examples, review practice, listening trouble spots, the questions you asked, and sentences to try on the pet. Its prompt is kept in [`deploy/hermes/weekly-review-prompt.txt`](deploy/hermes/weekly-review-prompt.txt); it explains the daily note format, so update it when that format changes. Manage the job with `hermes cron list` / `hermes cron run <id>` / `hermes cron edit <id>` (see `hermes cron edit --help` for the flag that sets the prompt).
@@ -199,6 +210,7 @@ The microphone only works on a secure origin. From any device on the tailnet, op
 | `NEKO_LEVEL` | `N4` | JLPT level the pet speaks at (N5–N1) |
 | `NEKO_PET_NAME` | `ねこ` | The pet's name |
 | `IP2LOCATION_KEY` | (off) | ip2location.io key. Locates the board from its public IP; its time zone (e.g. `Asia/Tokyo`) is the learner's: the pet sleeps 23:00–07:00 there, and it decides "today" for the streak and the times in notes. Without it, or before the board is located, the box's own time zone |
+| `NEKO_TEXTBOOK_DIR` | `data/textbook` | The transcribed textbook; the verb flash cards take their verbs from its word lists |
 | `NEKO_VAULT_DIR` | `~/vault/Japanese` | Where learning records are written; empty turns it off |
 | `HERMES_URL` | `http://127.0.0.1:8642` | Hermes API server |
 | `HERMES_KEY` | (none) | `API_SERVER_KEY` of Hermes's default profile (`~/.hermes/.env`); casual questions |
@@ -216,7 +228,7 @@ The microphone only works on a secure origin. From any device on the tailnet, op
 The Obsidian vault is the only copy of your learning record. neko appends each event to the day's note in `~/vault/Japanese/` once, and never rewrites or rebuilds it (it reads the vault only to show the Notes page). Hermes (or you) can reorganise the vault freely:
 
 ```
-Daily/<date>.md          every sentence with its fix and the pet's reply, translations, listening misses, questions, review practice
+Daily/<date>.md          every sentence with its fix and the pet's reply, translations, listening misses, questions, review practice, verb flash card rounds
 Notes/                   free for you and Hermes; neko never writes here (Hermes's weekly reviews go in Notes/Weekly/)
 ```
 
@@ -224,7 +236,7 @@ neko keeps no learning history of its own. The page shows only the current visit
 - The **Notes** page (`/notes.html`) lists every markdown file in the vault and shows each one as written, with buttons to copy or download it.
 - **Ask Hermes** sends the question to Hermes on the local model, which reads the notes. For example, "what have I been getting wrong this week?"
 
-The database holds only the pet's stats and streak, and the generated translation challenge sentences.
+The database holds only the pet's stats and streak, the generated translation challenge sentences, and the verb flash cards' rounds and schedule (which card is due when).
 
 The **Review your mistakes** panel groups this visit's mistakes by grammar point, from both the conversation and the translation card. **Practise** brings back one of those sentences for you to fix, and ねこ checks it. Each attempt is appended to the day's note.
 
@@ -240,6 +252,10 @@ The pet app and the ESP32 board talk to neko over one WebSocket at `/ws`: JSON m
 |---|---|
 | `POST /api/stt` | Raw 16-bit mono PCM (`x-sample-rate`, default 16000) → `{text, ms}` |
 | `POST /api/reply` | `{text, history}` → the check of the sentence with llama.cpp's own reply `{ja, en, mood, correction: {is_correct, corrected, mistakes, natural}, ms}` (lab page; the app's spoken reply comes from Hermes) |
+| `GET /api/verbs` | today's latest verb flash card round (the daily 20 are dealt on the first request) |
+| `POST /api/verbs/more` | 10 more cards |
+| `POST /api/verbs/:round/:idx/answer` | `{text}` → the round, with that card's result (and a second try queued if it was wrong) |
+| `POST /api/verbs/:round/:idx/override` | count a wrong answer as right → the round |
 | `POST /api/review/practice` | `{point, said, original, fix, answer}` → ねこ's check of your fix `{ok, still, mistakes}` |
 | `GET /api/notes` | the vault's markdown files `[{path, mtime, size}]`, newest first |
 | `GET /api/notes/file?path=` | one note's markdown, as written |

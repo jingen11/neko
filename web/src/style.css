@@ -122,7 +122,7 @@ h1 { font: 700 var(--fs-title)/1.1 var(--head); letter-spacing: -0.02em; }
 .head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
 .meta { font: 500 12.5px var(--mono); color: var(--muted); }
 .stage-panel, .chat-panel { grid-column: span 6; height: 560px; }
-.review, .debug, .challenge { grid-column: span 12; }
+.review, .debug, .challenge, .verbs { grid-column: span 12; }
 
 /* the cat: PixiJS draws the GIFs crisp on a transparent canvas over a lit floor with a faint HUD grid */
 .stage-panel { display: flex; flex-direction: column; padding: var(--pad); overflow: hidden;
@@ -256,6 +256,37 @@ kbd { font: 500 11.5px var(--mono); padding: 1px 6px; border-radius: 4px; backgr
 .ch-comment { margin-top: 12px; }
 .ch-result .check { margin-top: 10px; }
 
+/* verb forms: the card on the left, what you got on the right */
+.vb-body { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 24px; }
+.vb-progress { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.vb-progress .track { flex: 1; margin-top: 0; }
+.vb-verb { font: 500 32px/48px var(--serif); }
+.vb-verb rt, .vb-answer rt, .vb-ans rt { font-size: 12px; color: var(--muted); }
+.vb-verb.skel { color: var(--muted); }
+.vb-meaning { color: var(--muted); font-family: "PingFang SC", "Noto Sans SC", "Microsoft YaHei", var(--sans); }
+.vb-ask { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; margin-top: 12px; }
+.vb-ask b { font: 600 22px/30px var(--serif); color: var(--accent); }
+.vb-arrow { color: var(--muted); font-size: 18px; }
+.vb-ask .pill { align-self: center; }
+.vb-input { display: block; width: 100%; height: 52px; padding: 0 14px; font: 500 22px var(--serif); border: 1px solid var(--line-2); border-radius: var(--radius-field); background: #fff; transition: box-shadow var(--t-ui), border-color var(--t-ui); }
+.vb-input:focus { outline: none; border-color: transparent; box-shadow: var(--glow); }
+.vb-input::placeholder { color: var(--muted); font-size: 18px; }
+.vb-input:disabled { opacity: .7; }
+.vb-input:read-only:not(:disabled) { background: rgb(255 255 255 / .6); }
+.vb-done { display: grid; gap: 8px; }
+.vb-done .actions { margin-top: 4px; }
+.vb-result { min-width: 0; }
+.vb-top { display: flex; align-items: center; gap: 8px; }
+.vb-answer { margin-top: 8px; font: 500 30px/46px var(--serif); }
+.vb-said { margin-top: 2px; color: var(--muted); }
+.vb-said span { color: var(--bad); text-decoration: line-through; }
+.vb-rule { margin-top: 8px; }
+.vb-rule b { font-family: var(--serif); }
+.vb-result .why { display: block; color: var(--muted); }
+.vb-missed { margin-top: 6px; display: grid; gap: 8px; }
+.vb-missed li { padding: 8px 12px; border-radius: 12px; background: rgb(255 255 255 / .72); border: 1px solid var(--line); }
+.vb-ans { margin-left: 6px; font: 500 17px var(--serif); }
+
 /* ---------- notes page: the files on the left, the open note on the right ---------- */
 .notes { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); gap: var(--gap); align-items: start; }
 .note-list { position: sticky; top: 16px; max-height: calc(100vh - 32px); display: flex; flex-direction: column; }
@@ -320,7 +351,7 @@ a.chip-btn[aria-disabled="true"] { pointer-events: none; color: var(--muted); }
   .thread { max-height: 56vh; }
   .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .review-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .ch-body { grid-template-columns: minmax(0, 1fr); }
+  .ch-body, .vb-body { grid-template-columns: minmax(0, 1fr); }
   .notes { grid-template-columns: minmax(0, 1fr); }
   .note-list { position: static; max-height: 50vh; }
 }

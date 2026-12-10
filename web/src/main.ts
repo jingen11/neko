@@ -6,6 +6,7 @@ type Tab = "neko" | AskKind;
 import { AudioIO } from "./audio.ts";
 import { initChallenge } from "./challenge.ts";
 import { initReview } from "./review.ts";
+import { initVerbs } from "./verbs.ts";
 import { Net } from "./net.ts";
 import { Pet } from "./pet.ts";
 import "./style.css";
@@ -591,6 +592,8 @@ const review = initReview(demo, toast, (q) => {
 });
 // The translation challenge card works over HTTP, so it loads before the cat is woken.
 initChallenge(demo, toast, (zh, r) => review.add(r.answer, r.corrected, r.mistakes, zh));
+// Verb-form flash cards, over HTTP too.
+initVerbs(demo, toast);
 
 // ?demo fills the screen with sample messages, for looking at the design without the server.
 if (demo) import("./demo.ts").then((d) => d.run(onMessage, setAwake, (t) => (lastUserEntry = userEntry(t)), ask));

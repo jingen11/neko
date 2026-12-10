@@ -7,8 +7,9 @@ neko is a Japanese-learning tamagotchi. The pet lives in a web app on the box, a
 1. **Listening** — the pet speaks Japanese (TTS) at your level; comprehension misses are recorded.
 2. **Speaking** — you talk to the pet; it answers in character and checks your grammar in the same answer, shown as a correction card.
 3. **Translation** — a Chinese sentence to put into Japanese, on a random grammar point at your level; scored with a corrected answer.
-4. **Review** — this visit's mistakes grouped by grammar point; practise fixing them and the pet checks you.
-5. **Questions** — grammar questions go to Hermes on Claude; anything else ("what have I learnt this week?") goes to Hermes on the local model. Hermes reads the vault for both.
+4. **Verb forms** — a daily round of 20 flash cards: a verb from the textbook's word lists and a form to put it in, checked by rule; only forms and verbs up to your lesson; missed cards come back on a schedule.
+5. **Review** — this visit's mistakes grouped by grammar point; practise fixing them and the pet checks you.
+6. **Questions** — grammar questions go to Hermes on Claude; anything else ("what have I learnt this week?") goes to Hermes on the local model. Hermes reads the vault for both.
 
 ## System
 
@@ -38,7 +39,8 @@ neko is a Japanese-learning tamagotchi. The pet lives in a web app on the box, a
 | Questions | Hermes Agent API server | `ask_grammar` → Hermes's `pro` profile (Claude Opus 5.5, `/p/pro/`); `ask_casual` → its `default` profile (local Qwen). Hermes reads the vault itself. neko never calls a model directly for questions; if Hermes is down, the question fails. |
 | Textbook | `textbook/` MCP server (stdio), started by Hermes | The learner's own book, transcribed into Markdown in `data/textbook/` (not in git, copyright). Loaded into memory; each search merges exact text (scanning, a book is ~1 MB) and meaning (BGE-M3 embeddings from the `neko-embed` llama.cpp service on CPU, ~0.6 GB; section vectors saved once in `data/textbook/.index/`, only the question is embedded per search). No database: comparing with ~1,200 vectors takes under 1 ms. Falls back to exact text if `neko-embed` is down. Tools: `search_textbook`, `get_lesson`, `lesson_vocab`, `where_am_i` (current lesson from `Notes/Textbook.md`). Only in the `default` profile (casual questions). Read-only. |
 | Weekly review | Hermes cron job | Reads the week's daily notes and writes `Notes/Weekly/<date>.md`. Prompt in `deploy/hermes/weekly-review-prompt.txt`. |
-| Pet state | SQLite | Pet stats, practice days (streak and today's count), generated translation challenges. No learning history. |
+| Verb forms | Rules in code (`server/src/conjugate.ts`), no model | Verbs from the textbook's word lists (loaded once), forms gated by `lesson:` in `Notes/Textbook.md`. A daily round of 20, half at most due again from a five-box Leitner schedule. A finished round goes to the day's note. |
+| Pet state | SQLite | Pet stats, practice days (streak and today's count), generated translation challenges, verb flash card rounds and their schedule. No learning history: the schedule only says which card is due when; what you answered is in the vault. |
 | Learning records | `~/vault/Japanese/Daily/<date>.md` | The only copy. neko appends each event and never reads it back. Hermes and the learner write in `Notes/`. The web app shows only the current visit; the Notes page (`/notes.html`) shows the vault. |
 | Home sensors | MQTT → Zigbee2MQTT (optional) | `mqtt.ts` wraps the protocol; `sensors.ts` turns device messages into events (`front_door_open`, `front_window_1_vibrate`). neko only subscribes. On an event every client gets a `sensor` message (banner) and ねこ says a line. Off while `MQTT_URL` is empty. |
 | Level | Config `level: N4` (N5–N1) | Limits vocab/grammar in prompts, furigana above level, explanation depth. |

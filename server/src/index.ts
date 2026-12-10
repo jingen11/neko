@@ -17,6 +17,7 @@ import { logReview } from "./records.ts";
 import { int16ToFloat32, transcribe } from "./stt.ts";
 import { listVoices, speak } from "./tts.ts";
 import { petTurn } from "./tutor.ts";
+import * as verbs from "./verbs.ts";
 import { saveRecording, score, testCases } from "./voicetest.ts";
 import type { ReviewAttempt, ReviewResult } from "../../shared/protocol.ts";
 import { clientIp } from "./location.ts";
@@ -67,6 +68,14 @@ app.post<{ Params: { id: string }; Body: { text?: string } }>("/api/challenge/:i
   req.log.info(`challenge #${req.params.id} scored ${r.total}`);
   return r;
 });
+
+// ── verb-form flash cards (see shared/protocol.ts) ──
+type VerbCardParams = { Params: { round: string; idx: string } };
+app.get("/api/verbs", () => verbs.current());
+app.post("/api/verbs/more", () => verbs.more());
+app.post<VerbCardParams & { Body: { text?: string } }>("/api/verbs/:round/:idx/answer", (req) =>
+  verbs.answer(Number(req.params.round), Number(req.params.idx), String(req.body?.text ?? "")));
+app.post<VerbCardParams>("/api/verbs/:round/:idx/override", (req) => verbs.override(Number(req.params.round), Number(req.params.idx)));
 
 // ── review and notes (see shared/protocol.ts) ──
 // The page sends the earlier sentence along: neko keeps no history to look it up in.

@@ -6,7 +6,8 @@
  *   npm run reset-records                                show what would be deleted; changes nothing
  *   npm run reset-records -- --yes                       delete every daily note
  *   npm run reset-records -- --before 2026-11-03 --yes   delete only daily notes from before that day
- *   add --pet                                            also reset ねこ's hunger, happiness and streak
+ *   add --pet                                            also reset ねこ's hunger, happiness and streak, and the verb
+ *                                                        flash cards' rounds and schedule
  *
  * Stop neko first (sudo systemctl stop neko). Notes/ (Hermes's notes) and the rest of the vault
  * are not touched. The database is backed up to data/neko-backup-<time>.db before it is changed.
@@ -45,7 +46,7 @@ console.log(`  Daily notes ${before ? `from before ${before}` : "(all)"}: ${dail
 if (oldNotes.length) console.log(`  old generated notes: ${oldNotes.join(", ")}`);
 console.log(`database: ${path.join(config.dataDir, "neko.db")}`);
 if (oldTables.length) console.log(`  old record tables (no longer used): ${oldTables.join(", ")}`);
-if (pet) console.log("  ねこ's hunger, happiness and practice history (streak) reset to a fresh start");
+if (pet) console.log("  ねこ's hunger, happiness and practice history (streak) reset to a fresh start; verb flash card rounds and schedule cleared");
 console.log("Not touched: Notes/ and anything else in the vault, translation challenge sentences.");
 
 if (!apply) {
@@ -60,7 +61,7 @@ if (oldTables.length || pet) {
   for (const t of oldTables) db.exec(`DROP TABLE ${t}`);
   if (pet) {
     // practice_days now; "practice" (one row per sentence) in older versions
-    for (const t of ["practice_days", "practice"]) if (tables.includes(t)) db.exec(`DELETE FROM ${t}`);
+    for (const t of ["practice_days", "practice", "verb_cards", "verb_rounds", "verb_schedule"]) if (tables.includes(t)) db.exec(`DELETE FROM ${t}`);
     db.prepare("UPDATE pet SET hunger = 30, happiness = 70, updated_at = ? WHERE id = 1").run(Date.now());
   }
 }
