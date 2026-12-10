@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 
 /**
@@ -247,3 +247,12 @@ export function findWords(tb: Textbook, query: string, limit = 5): Word[] {
 
 export const where = (s: { book: string; lesson: number | null; title: string; bookPage: number | null }) =>
   `${s.book}${s.lesson !== null ? ` 第${s.lesson}課` : ` ${s.title}`}${s.bookPage ? ` p.${s.bookPage}` : ""}`;
+
+/** `lesson: 5` (and optionally `book: v1`) in the frontmatter of the vault's Notes/Textbook.md. */
+export function readProgress(file: string): { book?: string; lesson?: number } | null {
+  if (!existsSync(file)) return null;
+  const fm = readFileSync(file, "utf8").match(/^---\n([\s\S]*?)\n---/)?.[1] ?? "";
+  const lesson = fm.match(/^lesson:\s*(\d+)\s*$/m)?.[1];
+  const book = fm.match(/^book:\s*(\S+)\s*$/m)?.[1];
+  return { book, lesson: lesson ? Number(lesson) : undefined };
+}

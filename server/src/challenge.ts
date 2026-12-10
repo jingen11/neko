@@ -5,6 +5,7 @@ import { db } from "./db.ts";
 import { chatJson } from "./llm.ts";
 import * as pet from "./pet.ts";
 import { boxDay } from "./pet.ts";
+import { hash, pickWeighted, rng } from "./random.ts";
 import * as records from "./records.ts";
 
 /**
@@ -71,34 +72,6 @@ const TYPES = [
 
 const POLITENESS = ["casual speech", "polite です/ます speech"];
 const LENGTHS = ["short: one clause", "medium: two clauses"];
-
-// ── seeded random ───────────────────────────────────────────────────────────
-
-/** A 32-bit hash of a string, for turning "daily:2026-11-01" into a seed. */
-function hash(s: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
-  return h >>> 0;
-}
-
-/** mulberry32: a small, fast seeded generator returning numbers in [0, 1). */
-function rng(seed: number) {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-function pickWeighted<T>(rand: () => number, items: T[], weight: (item: T) => number): T {
-  const ws = items.map(weight);
-  let r = rand() * ws.reduce((a, b) => a + b, 0);
-  for (let i = 0; i < items.length; i++) if ((r -= ws[i]) < 0) return items[i];
-  return items[items.length - 1];
-}
 
 const RECENT_DAYS = 30;
 const RECENT_WEIGHT = 0.15; // a topic or grammar point used in the last 30 days is ~7× less likely

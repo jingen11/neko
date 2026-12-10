@@ -1,4 +1,3 @@
-import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -6,7 +5,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { Embedder, VectorCache, chunk, index, nearest, MODEL } from "./embed.ts";
-import { findWords, loadTextbook, matchPart, search, toRuby, where, type Lesson, type Section } from "./textbook.ts";
+import { findWords, loadTextbook, matchPart, readProgress, search, toRuby, where, type Lesson, type Section } from "./textbook.ts";
 
 /**
  * MCP server (stdio) over the learner's transcribed textbook, for Hermes profiles.
@@ -171,16 +170,6 @@ server.registerTool("lesson_vocab", {
   return text(out.join("\n"));
 });
 
-/** `lesson: 5` (and optionally `book: v1`) in the frontmatter of Notes/Textbook.md. */
-function readProgress(): { book?: string; lesson?: number } | null {
-  if (!existsSync(progressFile)) return null;
-  const src = readFileSync(progressFile, "utf8");
-  const fm = src.match(/^---\n([\s\S]*?)\n---/)?.[1] ?? "";
-  const lesson = fm.match(/^lesson:\s*(\d+)\s*$/m)?.[1];
-  const book = fm.match(/^book:\s*(\S+)\s*$/m)?.[1];
-  return { book, lesson: lesson ? Number(lesson) : undefined };
-}
-
 server.registerTool("where_am_i", {
   description:
     "Which textbook lesson the learner is on now, with its grammar points. Earlier lessons count as learned. " +
@@ -188,7 +177,7 @@ server.registerTool("where_am_i", {
   inputSchema: {},
   annotations: { readOnlyHint: true },
 }, async () => {
-  const p = readProgress();
+  const p = readProgress(progressFile);
   const transcribed = `Transcribed lessons: ${lessonList.join(", ") || "none"}.`;
   if (!p?.lesson) {
     return text(`The learner's current lesson is not recorded (set \`lesson: N\` in the frontmatter of ${progressFile}). ${transcribed}`);

@@ -6,14 +6,16 @@ My practice record is in ~/vault/Japanese/Daily/, one note per day named <YYYY-M
 - "Listening": a line I needed help with. It says whether I asked to hear it again, asked to hear it slowly, or looked at the English.
 - "Question": a question I asked, with the answer quoted below it.
 - "Review ✓" or "Review ✗": me practising an earlier mistake. It gives the grammar point, the sentence I was fixing and my answer.
+- "Verb forms <right>/<asked>": a round of verb conjugation flash cards. "By form" gives my score per form (て形, ない形, ば形, 可能形, ...) on first tries. Each "Missed" line is: verb → form: the right answer; what I answered. "Second try" is how many missed cards I got right when they came back. "Counted as right" marks answers I said were right after all (usually another kanji); don't count those as mistakes. An entry titled "Verb forms: counted as right" is the same, for a round written down earlier.
 Some days may have no note. Ignore anything that isn't in this shape.
 
 Write the review to ~/vault/Japanese/Notes/Weekly/<today's date>.md, with these sections:
-1. The week in numbers: sentences said and how many were correct, translations and their average score, listening misses, questions asked, and review practice (right out of tried).
+1. The week in numbers: sentences said and how many were correct, translations and their average score, listening misses, questions asked, review practice (right out of tried), and verb flash cards (rounds, right out of asked).
 2. Focus grammar points: the 2 or 3 points I got wrong most often. Treat differently worded names for the same point as one point. For each one, explain the rule simply, quote my own wrong sentences with their fixes and dates, and add new N4-level example sentences.
 3. Review practice: which points I practised and whether I got them right, and which frequent mistakes I haven't practised yet.
-4. Listening trouble spots: the lines I needed help with, and what they have in common.
-5. Questions I asked: one line each on what I wanted to know.
-6. Sentences to try on the cat: 5 short N4-level sentences that use the focus points.
+4. Verb forms: which forms I miss most, with my own wrong answers and the rule for each, and whether the mistakes have a pattern (a verb group, an ending like る verbs that are group 1, an exception).
+5. Listening trouble spots: the lines I needed help with, and what they have in common.
+6. Questions I asked: one line each on what I wanted to know.
+7. Sentences to try on the cat: 5 short N4-level sentences that use the focus points.
 
 Write in English, with Japanese for the examples. Leave the daily notes as they are. If there are no notes for the week, write a short note saying so.

@@ -88,3 +88,34 @@ export function logAsk(question: string, answer: string, source: string) {
 export function logReview(point: string, said: string, answer: string, ok: boolean) {
   append(Date.now(), `Review ${ok ? "✓" : "✗"}`, [`- Point: ${oneLine(point)}`, `- Fixing: ${oneLine(said)}`, `- Answer: ${oneLine(answer)}`]);
 }
+
+export interface VerbRoundRecord {
+  kind: "daily" | "extra";
+  lesson: number | null;
+  /** First tries only: "て形" → [right, asked]. */
+  byForm: [string, number, number][];
+  right: number;
+  asked: number;
+  /** "書きます → ば形: 書けば; answered 書ければ" */
+  missed: string[];
+  /** Second tries of missed cards: right of tried. */
+  retries: [number, number];
+  /** Answers the learner counted as right ("I was right"). */
+  overridden: string[];
+}
+
+/** A finished round of verb-form flash cards. */
+export function logVerbRound(r: VerbRoundRecord) {
+  append(Date.now(), `Verb forms ${r.right}/${r.asked}`, [
+    `- Round: ${r.kind}${r.lesson ? ` · lessons up to 第${r.lesson}課` : ""}`,
+    `- By form: ${r.byForm.map(([f, ok, n]) => `${f} ${ok}/${n}`).join(" · ")}`,
+    ...r.missed.map((m) => `- Missed: ${m}`),
+    r.retries[1] ? `- Second try: ${r.retries[0]}/${r.retries[1]} right` : "",
+    ...r.overridden.map((m) => `- Counted as right: ${m}`),
+  ]);
+}
+
+/** "I was right" on a card of a round that was already written down. */
+export function logVerbOverride(card: string) {
+  append(Date.now(), "Verb forms: counted as right", [`- Counted as right: ${card}`]);
+}

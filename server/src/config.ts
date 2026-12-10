@@ -15,6 +15,8 @@ export const config = {
   dataDir: process.env.NEKO_DATA_DIR ?? path.resolve(import.meta.dirname, "../data"),
   /** Where neko writes learning records for you and Hermes (Obsidian vault folder). Empty string turns it off. */
   vaultDir: process.env.NEKO_VAULT_DIR ?? path.join(os.homedir(), "vault", "Japanese"),
+  /** The transcribed textbook (data/textbook/): the verb-form flash cards take their verbs from its word lists. */
+  textbookDir: process.env.NEKO_TEXTBOOK_DIR || path.resolve(import.meta.dirname, "../../data/textbook"),
   /** Hermes Agent API server. Every Ask box question goes through it; it reads the vault. */
   hermesUrl: trim(process.env.HERMES_URL ?? "http://127.0.0.1:8642"),
   /** Hermes's default profile (local model): casual questions. Key = API_SERVER_KEY in ~/.hermes/.env. */

@@ -125,6 +125,34 @@
       </div>
     </section>
 
+    <section class="panel verbs" aria-labelledby="vbTitle">
+      <div class="head"><h2 id="vbTitle">Verb forms</h2><span id="vbMeta" class="meta">Today's cards</span></div>
+      <div class="vb-body">
+        <div class="vb-main">
+          <div class="vb-progress"><span id="vbCount" class="meta">0 / 0</span><div class="track"><i id="vbBar"></i></div></div>
+          <div id="vbTask">
+            <p id="vbVerb" class="vb-verb skel" lang="ja">…</p>
+            <p id="vbMeaning" class="vb-meaning" lang="zh-CN"></p>
+            <p class="vb-ask"><span class="vb-arrow" aria-hidden="true">→</span><b id="vbForm" lang="ja"></b><span id="vbFormEn" class="meta"></span><span id="vbRetry" class="pill" hidden>Second try</span></p>
+            <p class="ch-hint"><button id="vbHintBtn" class="chip-btn" type="button" aria-pressed="false" disabled>Hint</button><span id="vbHint" hidden></span></p>
+            <label for="vbAnswer" class="sr">The verb in this form</label>
+            <input id="vbAnswer" class="vb-input" lang="ja" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="日本語で…" disabled>
+            <div class="actions">
+              <button id="vbCheck" class="btn primary" type="button">Check</button>
+              <button id="vbNext" class="btn primary" type="button" hidden>Next</button>
+              <span class="keys"><kbd>Enter</kbd> check, then next</span>
+            </div>
+          </div>
+          <div id="vbDone" class="vb-done" hidden>
+            <div class="ch-score"><p class="kpi-value"><span id="vbScore" class="num"></span><small id="vbOf"></small></p><span id="vbVerdict" class="pill"></span></div>
+            <p class="meta">First tries. The round is in today's note, and it fed <span class="petName" lang="ja">ねこ</span>.</p>
+            <div class="actions"><button id="vbMore" class="btn" type="button">10 more</button></div>
+          </div>
+        </div>
+        <div id="vbResult" class="vb-result" aria-live="polite"></div>
+      </div>
+    </section>
+
     <section class="panel review" aria-labelledby="reviewTitle">
       <div class="head"><h2 id="reviewTitle">Review your mistakes</h2><span id="reviewMeta" class="meta">This visit</span></div>
       <div id="drill" class="drill" hidden>

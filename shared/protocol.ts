@@ -281,3 +281,50 @@ export interface NoteFile {
   mtime: number;
   size: number;
 }
+
+// ── verb forms (HTTP) ────────────────────────────────────────────────────────
+// Flash cards: a verb from the textbook's word lists in its ます form, and a form to put it in. Only
+// verbs and forms from lessons up to the learner's (Notes/Textbook.md) come up. Answers are checked
+// by rule, not by a model. A missed card comes back once at the end of the round.
+//   GET  /api/verbs                        → VerbRound   today's latest round (the daily 20 are dealt on first request)
+//   POST /api/verbs/more                   → VerbRound   10 more cards
+//   POST /api/verbs/:round/:idx/answer     {text} → VerbRound
+//   POST /api/verbs/:round/:idx/override   → VerbRound   "I was right": count a wrong answer as right (another kanji, say)
+
+export type VerbFormId =
+  | "te" | "nai" | "dict" | "ta" | "nakatta" | "imperative" | "volitional" | "ba" | "potential" | "passive" | "causative";
+
+export interface VerbCard {
+  idx: number;
+  /** A missed card back for a second try; it doesn't count toward the score. */
+  retry: boolean;
+  verb: {
+    masu: string; // 書きます (kana when the book gives no kanji)
+    kana: string; // かきます
+    meaning: string; // the word list's Chinese
+    lesson: number;
+    group: 1 | 2 | 3;
+  };
+  form: { id: VerbFormId; ja: string; en: string };
+  /** Set once answered. */
+  result?: {
+    answer: string;
+    ok: boolean;
+    /** ranuki: the colloquial ら抜き potential (食べれる); not counted, but named. */
+    verdict: "right" | "ranuki" | "wrong";
+    overridden: boolean;
+    kanji: string; // the form, 書いて
+    kana: string; // かいて
+    rule: string; // what changed: "く → いて"
+    note: string; // "Group 1", or the exception
+  };
+}
+
+export interface VerbRound {
+  id: number;
+  kind: "daily" | "extra";
+  day: string;
+  /** The learner's lesson the round was dealt for; null if Notes/Textbook.md doesn't say (every lesson). */
+  lesson: number | null;
+  cards: VerbCard[];
+}
