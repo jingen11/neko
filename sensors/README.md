@@ -9,6 +9,7 @@ ESPHome configs for the presence units (ESP32-C6 + HMMD mmWave + AM312 PIR), the
 | Fan remote | `rf-remote.yaml` | `rf-remote` |
 | Living-room sensor | `living-room.yaml` | `living-room` |
 | Air purifier | `air-purifier.yaml` | `air-purifier` |
+| Pixel clock | `pixel-clock.yaml` | `clock` / `pixel-clock` |
 
 Everything the presence boards share lives in `presence-base.yaml`; each board file only sets its `name` and its IP secret. Change the base and reflash every presence board. The fan remote is its own file.
 
@@ -123,6 +124,25 @@ A Levoit Vital 200S on its own ESP32-C3, reflashed with ESPHome and the [levoit 
 | `air-purifier/sensor/filter_life/state` | % of the filter left (retained) |
 
 Leave it out of the alarm (neko-home, **Settings → Sensors**): going offline while armed would sound the siren. If it can't join the Wi-Fi it opens its own network, `Air purifier`, so it can be fixed without opening it.
+
+## Pixel clock (`pixel-clock.yaml`)
+
+An ESP32-C6-Zero-B driving a DWIN 8.8" 1920×480 smart display (DMG19480C088_03W). The display stores the UI itself (pages, fonts, cat frames, screensaver images, loaded from its SD card); the board only writes values to it over serial, with the frame helpers in `dwin.h`. Its Mosquitto user is `clock`; its topics use `pixel-clock/`.
+
+Wiring: MAX3232 RS232↔TTL module at 3V3(OUT) (never 5 V: its TTL pins would put 5 V into the C6), TXD → GP19, RXD → GP18. Its DB9 goes through a straight male-male gender changer to the display's HDL65011 cable; a 12 V 1 A adapter powers the display. If the display doesn't answer, swap `tx_pin`/`rx_pin`.
+
+| Reads | For |
+|---|---|
+| `living-room/sensor/temperature/state`, `.../humidity/state` | The main text, which fades between time, temperature and humidity |
+| `zigbee2mqtt/rain_sensor` (`rain`) | Rain icon and the cat's umbrella: raining now, not a forecast |
+| `presence-gf/binary_sensor/occupied/state` | Screensaver after 10 min of an empty room, off when someone is back |
+
+| Topic | Payload |
+|---|---|
+| `pixel-clock/number/brightness/command` | `35`..`100` (DWIN backlights flicker below ~30 %) |
+| `pixel-clock/switch/screensaver/command` | `ON` / `OFF` |
+
+The DGUS project must use the addresses at the top of `dwin.h`. Still to verify on the real display: the colour offset in the text widget's SP block (fades depend on it) and the brightness register's layout.
 
 ## Setup
 

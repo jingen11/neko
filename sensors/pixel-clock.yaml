@@ -1,0 +1,216 @@
+# Pixel clock: a Waveshare ESP32-C6-Zero-B driving a DWIN 8.8" 1920x480 smart display (DMG19480C088_03W).
+# The display keeps the UI (pages, fonts, cat frames) itself; the C6 only writes values to it over serial.
+# Data comes over MQTT from the box's Mosquitto, like every other board here:
+#   living-room/sensor/temperature|humidity/state, zigbee2mqtt/rain_sensor (JSON "rain"),
+#   presence-gf/binary_sensor/occupied/state (screensaver after 10 min empty).
+#
+# Wiring (right edge):
+#   MAX3232 VCC 3V3(OUT) · GND GND · TXD GP19 (C6 RX) · RXD GP18 (C6 TX)   (no response? swap tx_pin/rx_pin)
+#   MAX3232 DB9 -> gender changer (straight, M-M) -> HDL65011 DB9; 12 V adapter -> HDL65011 DC jack
+# Never power the MAX3232 from 5 V: its TTL pins then output 5 V into the C6.
+substitutions:
+  name: pixel-clock
+  rotate_every: 8s       # how long each of time / temperature / humidity stays on screen
+  slideshow_every: 45s   # screensaver image interval
+  fade_steps: "12"       # x 30 ms = ~0.36 s per fade
+
+esphome:
+  name: ${name}
+  includes:
+    - dwin.h
+  on_boot:
+    priority: -100
+    then:
+      - delay: 3s        # let the display finish booting
+      - lambda: |-
+          auto *u = id(dwin_uart);
+          dwin::set_page(u, dwin::PAGE_MAIN);
+          dwin::set_brightness(u, (uint8_t) id(brightness).state);
+          dwin::set_main_color(u, dwin::COLOR_FG);
+          id(slot) = 0;
+          dwin::write_text(u, dwin::VP_MAIN_TEXT, dwin::main_text(0, id(clock_time).now(), id(lr_temp).state, id(lr_hum).state));
+
+esp32:
+  variant: esp32c6
+  framework:
+    type: esp-idf        # the C6 needs esp-idf, not Arduino
+
+logger:                  # USB (JTAG serial) by default, so UART1 on GP18/GP19 is free for the display
+ota:
+  - platform: esphome
+    password: !secret ota_pw
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_pw
+  use_address: !secret pixel_clock_ip   # fixed by DHCP reservation; OTA and logs go here
+
+mqtt:
+  broker: !secret mqtt_broker   # the box's router IP, not the Tailscale one
+  username: clock               # its own Mosquitto user
+  password: !secret mqtt_pw
+  on_json_message:
+    - topic: zigbee2mqtt/rain_sensor
+      then:
+        - lambda: |-
+            if (!x["rain"].is<bool>()) return;
+            bool r = x["rain"];
+            if (r == id(raining)) return;
+            id(raining) = r;
+            dwin::write_word(id(dwin_uart), dwin::VP_RAIN_ICON, r ? 1 : 0);
+            id(update_cat).execute();
+  on_message:
+    - topic: presence-gf/binary_sensor/occupied/state
+      then:
+        - lambda: |-
+            bool occ = x == "ON";
+            if (occ == id(occupied)) return;
+            id(occupied) = occ;
+            id(update_cat).execute();
+        - if:
+            condition:
+              lambda: return id(occupied);
+            then:
+              - script.stop: empty_room
+              - switch.turn_off: screensaver
+            else:
+              - script.execute: empty_room
+
+uart:
+  id: dwin_uart
+  tx_pin: GPIO18
+  rx_pin: GPIO19
+  baud_rate: 115200
+
+globals:
+  - id: slot             # 0 time, 1 temperature, 2 humidity
+    type: int
+    initial_value: "0"
+  - id: ss_index
+    type: int
+    initial_value: "0"
+  - id: raining
+    type: bool
+    initial_value: "false"
+  - id: occupied
+    type: bool
+    initial_value: "true"
+
+time:
+  - platform: sntp
+    id: clock_time
+    timezone: Asia/Kuala_Lumpur
+    on_time:
+      - seconds: 0
+        then:
+          - lambda: |-
+              auto *u = id(dwin_uart);
+              auto now = id(clock_time).now();
+              if (id(slot) == 0 && !id(screensaver).state)
+                dwin::write_text(u, dwin::VP_MAIN_TEXT, dwin::main_text(0, now, NAN, NAN));
+              dwin::write_text(u, dwin::VP_SS_TIME, dwin::main_text(0, now, NAN, NAN));
+          - script.execute: update_cat   # night starts and ends on the hour
+
+sensor:
+  # The living-room board's readings. internal: they are already on MQTT, no need to announce them again.
+  - platform: mqtt_subscribe
+    id: lr_temp
+    topic: living-room/sensor/temperature/state
+    internal: true
+    on_value:
+      - lambda: dwin::write_word(id(dwin_uart), dwin::VP_TEMP_X10, (uint16_t) lroundf(x * 10));
+      - script.execute: update_cat
+  - platform: mqtt_subscribe
+    id: lr_hum
+    topic: living-room/sensor/humidity/state
+    internal: true
+    on_value:
+      - lambda: dwin::write_word(id(dwin_uart), dwin::VP_HUMIDITY, (uint16_t) lroundf(x));
+
+number:
+  - platform: template
+    id: brightness
+    name: Brightness     # -> ${name}/number/brightness/command, settable from neko-home
+    min_value: 35        # DWIN backlights may flicker below ~30 %
+    max_value: 100
+    step: 1
+    initial_value: 80
+    restore_value: true
+    optimistic: true
+    set_action:
+      - lambda: dwin::set_brightness(id(dwin_uart), (uint8_t) x);
+
+switch:
+  - platform: template
+    id: screensaver
+    name: Screensaver    # on by itself after 10 min of an empty room, off when someone is back
+    optimistic: true
+    turn_on_action:
+      - script.stop: rotate_main
+      - globals.set:
+          id: ss_index
+          value: "0"
+      - lambda: dwin::set_page(id(dwin_uart), dwin::PAGE_SS_FIRST);
+    turn_off_action:
+      - lambda: |-
+          auto *u = id(dwin_uart);
+          dwin::set_page(u, dwin::PAGE_MAIN);
+          dwin::set_main_color(u, dwin::COLOR_FG);
+          id(slot) = 0;
+          dwin::write_text(u, dwin::VP_MAIN_TEXT, dwin::main_text(0, id(clock_time).now(), NAN, NAN));
+
+interval:
+  - interval: ${rotate_every}
+    then:
+      - if:
+          condition:
+            switch.is_off: screensaver
+          then:
+            - script.execute: rotate_main
+  - interval: ${slideshow_every}
+    then:
+      - if:
+          condition:
+            switch.is_on: screensaver
+          then:
+            - lambda: |-
+                id(ss_index) = (id(ss_index) + 1) % dwin::PAGE_SS_COUNT;
+                dwin::set_page(id(dwin_uart), dwin::PAGE_SS_FIRST + id(ss_index));
+
+script:
+  # Screensaver once the room has been empty for 10 minutes; restarted by each "OFF".
+  - id: empty_room
+    mode: restart
+    then:
+      - delay: 10min
+      - switch.turn_on: screensaver
+
+  - id: update_cat
+    mode: single
+    then:
+      - lambda: |-
+          dwin::write_word(id(dwin_uart), dwin::VP_CAT_MOOD,
+                           dwin::cat_mood(id(clock_time).now(), id(occupied), id(raining), id(lr_temp).state));
+
+  # Fade the main text out, step time -> temperature -> humidity, fade back in.
+  - id: rotate_main
+    mode: single
+    then:
+      - repeat:
+          count: ${fade_steps}
+          then:
+            - lambda: |-
+                float t = dwin::ease((iteration + 1) / (float) ${fade_steps});
+                dwin::set_main_color(id(dwin_uart), dwin::blend565(dwin::COLOR_FG, dwin::COLOR_BG, t));
+            - delay: 30ms
+      - lambda: |-
+          id(slot) = (id(slot) + 1) % 3;
+          dwin::write_text(id(dwin_uart), dwin::VP_MAIN_TEXT,
+                           dwin::main_text(id(slot), id(clock_time).now(), id(lr_temp).state, id(lr_hum).state));
+      - repeat:
+          count: ${fade_steps}
+          then:
+            - lambda: |-
+                float t = dwin::ease((iteration + 1) / (float) ${fade_steps});
+                dwin::set_main_color(id(dwin_uart), dwin::blend565(dwin::COLOR_BG, dwin::COLOR_FG, t));
+            - delay: 30ms
