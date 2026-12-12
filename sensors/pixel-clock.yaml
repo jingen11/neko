@@ -2,6 +2,7 @@
 # The display keeps the UI (pages, fonts, cat frames) itself; the C6 only writes values to it over serial.
 # Data comes over MQTT from the box's Mosquitto, like every other board here:
 #   living-room/sensor/temperature|humidity/state, zigbee2mqtt/rain_sensor (JSON "rain"),
+#   living-room/sensor/illuminance/state (auto brightness),
 #   presence-gf/binary_sensor/occupied/state (screensaver after 10 min empty).
 #
 # Wiring (right edge):
@@ -126,11 +127,18 @@ sensor:
     internal: true
     on_value:
       - lambda: dwin::write_word(id(dwin_uart), dwin::VP_HUMIDITY, (uint16_t) lroundf(x));
+  # The living-room BH1750, every 30 s: sets the backlight while Auto brightness is on.
+  - platform: mqtt_subscribe
+    id: lr_lux
+    topic: living-room/sensor/illuminance/state
+    internal: true
+    on_value:
+      - script.execute: auto_brightness
 
 number:
   - platform: template
     id: brightness
-    name: Brightness     # -> ${name}/number/brightness/command, settable from neko-home
+    name: Brightness     # -> ${name}/number/brightness/command; turn Auto brightness off first, or the next reading overrides it
     min_value: 35        # DWIN backlights may flicker below ~30 %
     max_value: 100
     step: 1
@@ -141,9 +149,20 @@ number:
       - lambda: dwin::set_brightness(id(dwin_uart), (uint8_t) x);
 
 switch:
+  # On: brightness follows the room's light (dwin.h brightness_for_lux). Off: Brightness stays where it is set.
+  - platform: template
+    id: auto_bright
+    name: Auto brightness
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    turn_on_action:
+      - script.execute: auto_brightness
+
   - platform: template
     id: screensaver
     name: Screensaver    # on by itself after 10 min of an empty room, off when someone is back
+    entity_category: config   # a setting of the clock, not an appliance: neko-home lists it under its settings
     optimistic: true
     turn_on_action:
       - script.stop: rotate_main
@@ -178,6 +197,23 @@ interval:
                 dwin::set_page(id(dwin_uart), dwin::PAGE_SS_FIRST + id(ss_index));
 
 script:
+  # Steps of less than 3 % are skipped, so the backlight doesn't twitch at every reading.
+  - id: auto_brightness
+    mode: single
+    then:
+      - if:
+          condition:
+            switch.is_on: auto_bright
+          then:
+            - lambda: |-
+                float lux = id(lr_lux).state;
+                if (std::isnan(lux)) return;
+                uint8_t pct = dwin::brightness_for_lux(lux);
+                if (fabsf(pct - id(brightness).state) < 3) return;
+                auto call = id(brightness).make_call();   // also publishes the new value, so neko-home sees it
+                call.set_value(pct);
+                call.perform();
+
   # Screensaver once the room has been empty for 10 minutes; restarted by each "OFF".
   - id: empty_room
     mode: restart

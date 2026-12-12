@@ -136,11 +136,15 @@ Wiring: MAX3232 RS232↔TTL module at 3V3(OUT) (never 5 V: its TTL pins would pu
 | `living-room/sensor/temperature/state`, `.../humidity/state` | The main text, which fades between time, temperature and humidity |
 | `zigbee2mqtt/rain_sensor` (`rain`) | Rain icon and the cat's umbrella: raining now, not a forecast |
 | `presence-gf/binary_sensor/occupied/state` | Screensaver after 10 min of an empty room, off when someone is back |
+| `living-room/sensor/illuminance/state` | Backlight, while Auto brightness is on: 35 % at 5 lx or darker, 100 % from 500 lx, log scale between (`brightness_for_lux` in `dwin.h`) |
 
 | Topic | Payload |
 |---|---|
-| `pixel-clock/number/brightness/command` | `35`..`100` (DWIN backlights flicker below ~30 %) |
-| `pixel-clock/switch/screensaver/command` | `ON` / `OFF` |
+| `pixel-clock/number/brightness/command` | `35`..`100` (DWIN backlights flicker below ~30 %). Turn Auto brightness off first, or the next light reading overrides it |
+| `pixel-clock/switch/auto_brightness/command` | `ON` / `OFF` (setting) |
+| `pixel-clock/switch/screensaver/command` | `ON` / `OFF` (setting) |
+
+Screensaver and Auto brightness are `entity_category: config`, so neko-home lists them as the clock's settings, not as appliances. Keep the display from shining on the living-room BH1750, or the brightness creeps up on itself.
 
 The DGUS project must use the addresses at the top of `dwin.h`. Still to verify on the real display: the colour offset in the text widget's SP block (fades depend on it) and the brightness register's layout.
 

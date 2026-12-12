@@ -78,6 +78,17 @@ inline void set_brightness(UARTComponent *u, uint8_t pct) {
 
 inline void set_main_color(UARTComponent *u, uint16_t rgb565) { write_word(u, SP_MAIN + SP_COLOR_OFFSET, rgb565); }
 
+// Backlight % for the room's light: 35 % at 5 lx or darker, 100 % from 500 lx, on a log scale in between
+// (the eye judges light by ratios: 5 -> 50 lx is as big a step as 50 -> 500).
+static const float LUX_DARK = 5, LUX_BRIGHT = 500;
+static const uint8_t BRIGHTNESS_MIN = 35, BRIGHTNESS_MAX = 100;
+inline uint8_t brightness_for_lux(float lux) {
+  if (lux <= LUX_DARK) return BRIGHTNESS_MIN;
+  if (lux >= LUX_BRIGHT) return BRIGHTNESS_MAX;
+  float t = log10f(lux / LUX_DARK) / log10f(LUX_BRIGHT / LUX_DARK);
+  return (uint8_t) lroundf(BRIGHTNESS_MIN + (BRIGHTNESS_MAX - BRIGHTNESS_MIN) * t);
+}
+
 // ---------- Colour and easing ----------
 // t = 0 -> a, t = 1 -> b
 inline uint16_t blend565(uint16_t a, uint16_t b, float t) {
