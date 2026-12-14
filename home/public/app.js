@@ -1168,9 +1168,11 @@ try{const h=Number(localStorage.getItem('climate-hours'));if(CLIM_RANGES[h])clim
 const rainEntities=()=>[...live.entities.values()].filter(e=>e.component==='binary_sensor'&&!e.diagnostic&&(e.id.endsWith('/rain')||/^rain$/i.test(e.name||'')));
 /** the device classes the Climate tab charts (recorded by climate.ts) */
 const CLIM_CLASSES=new Set(['temperature','humidity','carbon_dioxide','illuminance','pm25']);
-/** devices with a (non-diagnostic) temperature, humidity, CO2 or light sensor, live */
+/** a UPS (the NUT bridge, ~/homesvc/nut): told apart by its input_voltage sensor; climate.ts records its voltage, power, battery and outages */
+const isUpsEntity=e=>e.id.slice(e.id.lastIndexOf('/')+1)==='input_voltage';
+/** devices with a (non-diagnostic) temperature, humidity, CO2 or light sensor, and UPSes, live */
 function climateDevices(){
-  const ids=new Set([...live.entities.values()].filter(e=>!e.diagnostic&&CLIM_CLASSES.has(e.deviceClass)).map(e=>e.device));
+  const ids=new Set([...live.entities.values()].filter(e=>(!e.diagnostic&&CLIM_CLASSES.has(e.deviceClass))||isUpsEntity(e)).map(e=>e.device));
   return [...ids].map(id=>live.devices.get(id)).filter(Boolean);
 }
 async function loadClimate(){
@@ -1208,8 +1210,19 @@ function rainSpans(from,to){
   }
   return out;
 }
+/** spans of time a UPS was on battery, from its recorded buckets (on_battery is 1 if it was at any point in one) */
+function outageSpans(items,from,to){
+  const bucket=Math.max(60_000,Math.round(clim.hours*3_600_000/720/60_000)*60_000),out=[];
+  for(const r of items){
+    if(!(r.on_battery>0))continue;
+    const s=Math.max(r.at,from),e=Math.min(r.at+bucket,to); if(e<=s)continue;
+    const last=out.at(-1); if(last&&s<=last[1])last[1]=Math.max(last[1],e); else out.push([s,e]);
+  }
+  return out;
+}
 const rainAt=t=>{const r=clim.rain;if(!r||r.hours!==clim.hours)return null;const b=r.items.find(i=>t>=i.at&&t<i.at+r.bucket);return b?b.rain>0:null;};
-function climChart(id,key,label,unit,color,items,from,to){
+/** one chart; `outage` (a UPS's charts) shades its power cuts instead of the rain */
+function climChart(id,key,label,unit,color,items,from,to,outage=false){
   const pts=items.filter(r=>typeof r[key]==='number');
   const head=`<div class="clim-head"><span class="label">${label}</span>`;
   if(!pts.length)return `<div class="clim">${head}</div><p class="note">No readings yet. One is saved each minute.</p></div>`;
@@ -1223,12 +1236,12 @@ function climChart(id,key,label,unit,color,items,from,to){
   const fmtT=t=>{const dt=new Date(t);return clim.hours<=24?dt.toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'}):dt.toLocaleDateString(undefined,{day:'numeric',month:'short'});};
   const xs=[from,(from+to)/2,to];
   const last=pts.at(-1);
-  const rain=rainSpans(from,to);
-  const rainBands=rain.map(([s,e])=>{const x1=X(s),w=Math.max(1.5,X(e)-x1);return `<rect class="clim-rain" x="${x1.toFixed(1)}" y="${CT}" width="${w.toFixed(1)}" height="${CH-CT-CB}"/>`;}).join('');
-  const rainKey=rain.length?`<span class="clim-rain-key"><i></i>Rain</span>`:'';
+  const rain=outage?outageSpans(items,from,to):rainSpans(from,to);
+  const rainBands=rain.map(([s,e])=>{const x1=X(s),w=Math.max(1.5,X(e)-x1);return `<rect class="${outage?'clim-outage':'clim-rain'}" x="${x1.toFixed(1)}" y="${CT}" width="${w.toFixed(1)}" height="${CH-CT-CB}"/>`;}).join('');
+  const rainKey=rain.length?(outage?`<span class="clim-rain-key clim-outage-key"><i></i>Power cut</span>`:`<span class="clim-rain-key"><i></i>Rain</span>`):'';
   return `<div class="clim">${head}${rainKey}<span class="clim-range mono">${fmt1(lo)}–${fmt1(hi)} ${unit}</span></div>
-    <div class="clim-plot" data-clim="${esc(id)}" data-key="${key}" data-unit="${esc(unit)}" data-from="${from}" data-to="${to}" data-y0="${y0}" data-y1="${y1}">
-    <svg viewBox="0 0 ${CW} ${CH}" role="img" aria-label="${esc(label)} over the last ${CLIM_RANGES[clim.hours]}: from ${fmt1(lo)} to ${fmt1(hi)} ${esc(unit)}, now ${fmt1(last[key])} ${esc(unit)}${rain.length?`; rained in ${rain.length} spell${rain.length>1?'s':''}`:''}">
+    <div class="clim-plot" data-clim="${esc(id)}" data-key="${key}" data-unit="${esc(unit)}" data-from="${from}" data-to="${to}" data-y0="${y0}" data-y1="${y1}"${outage?' data-outage="1"':''}>
+    <svg viewBox="0 0 ${CW} ${CH}" role="img" aria-label="${esc(label)} over the last ${CLIM_RANGES[clim.hours]}: from ${fmt1(lo)} to ${fmt1(hi)} ${esc(unit)}, now ${fmt1(last[key])} ${esc(unit)}${rain.length?(outage?`; ${rain.length} power cut${rain.length>1?'s':''}`:`; rained in ${rain.length} spell${rain.length>1?'s':''}`):''}">
       ${rainBands}
       ${ticks.map(v=>`<line class="clim-grid" x1="${CL}" x2="${CW-CR}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}"/><text class="clim-ax" x="${CL-6}" y="${(Y(v)+3.5).toFixed(1)}" text-anchor="end">${fmtAx(v)}</text>`).join('')}
       ${xs.map((t,i)=>`<text class="clim-ax" x="${X(t).toFixed(1)}" y="${CH-4}" text-anchor="${['start','middle','end'][i]}">${fmtT(t)}</text>`).join('')}
@@ -1244,7 +1257,7 @@ const fmtAx=v=>v===0?'0':Math.abs(v)>=10000?`${+(v/1000).toFixed(1)}k`:fmt1(v);
 /** the Climate tab: one card per sensor, under one time-range switch */
 function climateHtml(){
   const ds=climateDevices();
-  const head=headHtml('Climate','Temperature, humidity, CO₂, light, PM2.5 and rain');
+  const head=headHtml('Climate','Temperature, humidity, CO₂, light, PM2.5, rain and the UPS');
   if(!ds.length)return `${head}<p class="empty">${live.everConnected?'No temperature, humidity, CO₂, light or PM2.5 sensor yet. Pair one in Zigbee2MQTT and it shows up here.':'Connecting…'}</p>`;
   if(!clim.loading&&ds.some(d=>clim.data.get(d.id)?.hours!==clim.hours))setTimeout(loadClimate);
   const to=Date.now(),from=to-clim.hours*3_600_000;
@@ -1255,6 +1268,18 @@ function climateHtml(){
     const t=of('temperature'),h=of('humidity'),co2=of('carbon_dioxide'),lux=of('illuminance'),pm=of('pm25');
     const items=clim.data.get(d.id)?.hours===clim.hours?clim.data.get(d.id).items:[];
     const room=ROOM_BY_ID[d.room]?.name;
+    if(es.some(isUpsEntity)){
+      const obj=o=>es.find(e=>e.id.slice(e.id.lastIndexOf('/')+1)===o)?.value;
+      const v=obj('input_voltage'),w=obj('power'),b=obj('battery'),st=obj('status');
+      const now=[typeof st==='string'?st:null,typeof v==='number'?`${Math.round(v)} V`:null,typeof w==='number'?`${Math.round(w)} W`:null,typeof b==='number'?`${Math.round(b)}%`:null].filter(Boolean).join(' · ')||'—';
+      return `<article class="panel-card">
+      <div class="card-head"><div><span class="label">${esc(d.label)}</span><strong class="big">${esc(now)}</strong>
+        ${d.available===false?'<p class="note">UPS offline: nothing is recorded until it\'s back.</p>':''}</div></div>
+      ${climChart(d.id,'voltage','Mains voltage','V','var(--volt)',items,from,to,true)}
+      ${climChart(d.id,'power','Power drawn','W','var(--power)',items,from,to,true)}
+      ${climChart(d.id,'battery','Battery','%','var(--ok)',items,from,to,true)}
+    </article>`;
+    }
     const rainNow=rainEntities().filter(e=>live.devices.get(e.device)?.available!==false&&typeof e.value==='boolean');
     const wet=rainNow.length?(rainNow.some(e=>e.value)?'Raining':'Dry'):null;
     const now=[typeof t?.value==='number'?`${fmt1(t.value)} °C`:null,typeof h?.value==='number'?`${Math.round(h.value)}% RH`:null,typeof co2?.value==='number'?`${Math.round(co2.value)} ppm`:null,typeof pm?.value==='number'?`PM2.5 ${Math.round(pm.value)} µg/m³`:null,wet].filter(Boolean).join(' · ')||'—';
@@ -1288,8 +1313,8 @@ function climHover(ev){
   g.hidden=false; g.querySelector('line').setAttribute('x1',x);g.querySelector('line').setAttribute('x2',x);
   g.querySelector('circle').setAttribute('cx',x);g.querySelector('circle').setAttribute('cy',y);
   const when=new Date(best.at).toLocaleString(undefined,{weekday:'short',hour:'2-digit',minute:'2-digit'});
-  const wet=rainAt(best.at);
-  tip.hidden=false; tip.innerHTML=`<b>${fmt1(best[key])} ${esc(unit)}</b> ${esc(when)}${wet===null?'':wet?' · raining':' · dry'}`;
+  const wet=p.dataset.outage?null:rainAt(best.at),cut=p.dataset.outage&&typeof best.on_battery==='number'?best.on_battery>0:null;
+  tip.hidden=false; tip.innerHTML=`<b>${fmt1(best[key])} ${esc(unit)}</b> ${esc(when)}${wet===null?'':wet?' · raining':' · dry'}${cut===null?'':cut?' · on battery':' · on mains'}`;
   const px=x/CW*box.width; tip.style.left=`${Math.min(Math.max(px,60),box.width-60)}px`;
 }
 panel.addEventListener('pointermove',climHover);

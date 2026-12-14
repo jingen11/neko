@@ -5,10 +5,12 @@ import { device, isRainFlag, snapshot } from "./broker.ts";
 import { config } from "./config.ts";
 
 /**
- * Temperature, humidity, CO2, light, PM2.5 and rain history, in home.db.
+ * Temperature, humidity, CO2, light, PM2.5, UPS and rain history, in home.db.
  *
  * Once a minute, on the minute, every device with a temperature, humidity, CO2, light or PM2.5 sensor (not a diagnostic one:
- * a switch's own chip temperature doesn't count) gets one row with its latest values. Zigbee sensors only
+ * a switch's own chip temperature doesn't count) gets one row with its latest values. So does a UPS (the NUT bridge in
+ * ~/homesvc/nut, device `ups`, told apart by its `input_voltage` sensor): its mains voltage, power drawn, battery % and
+ * whether it was on battery. Smart plugs' power and voltage aren't recorded. Zigbee sensors only
  * report when a value changes, so a row repeats the last reading until the next one arrives.
  * Nothing is written for a device that's offline, or while the MQTT broker is down: a gap in the history means "unknown".
  */
@@ -26,6 +28,10 @@ db.exec(`
     co2         REAL,                  -- ppm; likewise (added later: see below)
     illuminance REAL,                  -- lx; likewise (added later)
     pm25        REAL,                  -- µg/m³; likewise (added later)
+    voltage     REAL,                  -- V, a UPS's mains (input) voltage; likewise (added later)
+    power       REAL,                  -- W, what a UPS's outputs draw; likewise (added later)
+    battery     REAL,                  -- %, a UPS's charge; likewise (added later)
+    on_battery  REAL,                  -- 1 while a UPS runs on battery (a power cut), 0 on mains; likewise (added later)
     PRIMARY KEY (device, at)
   ) WITHOUT ROWID;
   CREATE TABLE IF NOT EXISTS rain_readings (
@@ -36,20 +42,21 @@ db.exec(`
   ) WITHOUT ROWID;
 `);
 
-// tables made before CO2, light and PM2.5 were recorded: add their columns, keeping the history
+// tables made before CO2, light, PM2.5 and the UPS were recorded: add their columns, keeping the history
 const climateCols = (db.prepare("PRAGMA table_info(climate_readings)").all() as { name: string }[]).map((c) => c.name);
-for (const col of ["co2", "illuminance", "pm25"]) {
+for (const col of ["co2", "illuminance", "pm25", "voltage", "power", "battery", "on_battery"]) {
   if (!climateCols.includes(col)) db.exec(`ALTER TABLE climate_readings ADD COLUMN ${col} REAL`);
 }
 
 const MINUTE = 60_000;
 const qInsert = db.prepare(
-  "INSERT OR IGNORE INTO climate_readings (device, at, temperature, humidity, co2, illuminance, pm25) VALUES (?, ?, ?, ?, ?, ?, ?)",
+  "INSERT OR IGNORE INTO climate_readings (device, at, temperature, humidity, co2, illuminance, pm25, voltage, power, battery, on_battery) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 );
 // node:sqlite binds JS numbers as REAL: the bucket is cast so `at / bucket` is integer division
 const qRange = db.prepare(`
   SELECT (at / CAST(?1 AS INTEGER)) * CAST(?1 AS INTEGER) AS t,
-         AVG(temperature) AS temperature, AVG(humidity) AS humidity, AVG(co2) AS co2, AVG(illuminance) AS illuminance, AVG(pm25) AS pm25
+         AVG(temperature) AS temperature, AVG(humidity) AS humidity, AVG(co2) AS co2, AVG(illuminance) AS illuminance, AVG(pm25) AS pm25,
+         AVG(voltage) AS voltage, AVG(power) AS power, AVG(battery) AS battery, MAX(on_battery) AS on_battery
   FROM climate_readings WHERE device = ?2 AND at >= ?3
   GROUP BY at / CAST(?1 AS INTEGER) ORDER BY t
 `);
@@ -62,8 +69,9 @@ const qRainRange = db.prepare(`
   GROUP BY at / CAST(?1 AS INTEGER) ORDER BY t
 `);
 
-type Kind = "temperature" | "humidity" | "co2" | "illuminance" | "pm25";
-const KINDS: Kind[] = ["temperature", "humidity", "co2", "illuminance", "pm25"];
+type Kind = "temperature" | "humidity" | "co2" | "illuminance" | "pm25" | "voltage" | "power" | "battery" | "on_battery";
+const KINDS: Kind[] = ["temperature", "humidity", "co2", "illuminance", "pm25", "voltage", "power", "battery", "on_battery"];
+const empty = (): Latest => ({ temperature: null, humidity: null, co2: null, illuminance: null, pm25: null, voltage: null, power: null, battery: null, on_battery: null });
 /** Home Assistant device class -> column */
 const KIND_OF: Record<string, Kind> = {
   temperature: "temperature",
@@ -76,15 +84,30 @@ const KIND_OF: Record<string, Kind> = {
 export type ClimateReading = { at: number } & Record<Kind, number | null>;
 type Latest = Record<Kind, number | null>;
 
-/** devices whose temperature/humidity/CO2/light is worth recording, with their latest values */
+const objectId = (entityId: string) => entityId.slice(entityId.lastIndexOf("/") + 1);
+const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+
+/** devices whose temperature/humidity/CO2/light/PM2.5 is worth recording, and UPSes, with their latest values */
 function current() {
   const out = new Map<string, Latest>();
-  for (const e of snapshot().entities) {
+  const entities = snapshot().entities;
+  for (const e of entities) {
     const kind = e.deviceClass ? KIND_OF[e.deviceClass] : undefined;
     if (e.diagnostic || !kind) continue;
-    const row = out.get(e.device) ?? { temperature: null, humidity: null, co2: null, illuminance: null, pm25: null };
+    const row = out.get(e.device) ?? empty();
     if (typeof e.value === "number" && Number.isFinite(e.value)) row[kind] = e.value;
     out.set(e.device, row);
+  }
+  // a UPS from the NUT bridge: sensors input_voltage, power, battery and a status text ("Online", "On battery", ...)
+  for (const ups of new Set(entities.filter((e) => objectId(e.id) === "input_voltage").map((e) => e.device))) {
+    const of = (obj: string) => entities.find((e) => e.device === ups && objectId(e.id) === obj)?.value;
+    const row = out.get(ups) ?? empty();
+    const status = of("status");
+    row.voltage = num(of("input_voltage"));
+    row.power = num(of("power"));
+    row.battery = num(of("battery"));
+    row.on_battery = typeof status === "string" && status ? (/^online\b/i.test(status) ? 0 : 1) : null;
+    out.set(ups, row);
   }
   return out;
 }
@@ -104,7 +127,7 @@ function sample(at: number) {
   for (const [id, r] of current()) {
     if (device(id)?.available === false) continue;
     if (KINDS.every((k) => r[k] === null)) continue;
-    qInsert.run(id, at, r.temperature, r.humidity, r.co2, r.illuminance, r.pm25);
+    qInsert.run(id, at, r.temperature, r.humidity, r.co2, r.illuminance, r.pm25, r.voltage, r.power, r.battery, r.on_battery);
   }
   for (const [id, raining] of currentRain()) {
     if (device(id)?.available === false) continue;
@@ -123,6 +146,10 @@ export function readings(deviceId: string, since: number, bucket = MINUTE): Clim
     co2: round(r.co2),
     illuminance: round(r.illuminance),
     pm25: round(r.pm25),
+    voltage: round(r.voltage),
+    power: round(r.power),
+    battery: round(r.battery),
+    on_battery: round(r.on_battery), // 1 if it was on battery at any point in the bucket
   }));
 }
 
@@ -140,7 +167,7 @@ export function rainReadings(since: number, bucket = MINUTE): RainReading[] {
   }));
 }
 
-/** Devices that have climate history or a climate sensor right now. */
+/** Devices that have climate or UPS history, or a climate sensor or UPS right now. */
 export function climateDevices(): string[] {
   const ids = new Set(current().keys());
   for (const r of db.prepare("SELECT DISTINCT device FROM climate_readings").all() as { device: string }[]) ids.add(r.device);
