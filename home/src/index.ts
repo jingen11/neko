@@ -324,10 +324,10 @@ app.post<{ Params: { node: string; object: string }; Body: { on?: boolean; optio
   },
 );
 
-/** Devices with temperature, humidity, CO2, light or PM2.5 history (see climate.ts). */
+/** Devices with temperature, humidity, CO2, light, PM2.5 or UPS history (see climate.ts). */
 app.get("/api/climate", async () => climateDevices());
 
-/** One device's temperature, humidity, CO2, light and PM2.5 over the last `hours` (default 24), averaged so there are at most ~720 points. */
+/** One device's temperature, humidity, CO2, light, PM2.5 and UPS readings over the last `hours` (default 24), averaged so there are at most ~720 points. */
 app.get<{ Params: { device: string }; Querystring: { hours?: number } }>(
   "/api/climate/:device",
   { schema: { querystring: { type: "object", properties: { hours: { type: "integer", minimum: 1, maximum: 24 * 366 } } } } },

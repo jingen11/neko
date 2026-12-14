@@ -140,13 +140,15 @@ curl -X POST  localhost:8090/api/switches/0x54ef44100196dcde/switch_top -H 'cont
 curl -X POST  localhost:8090/api/switches/rf-remote/living_room_fan -H 'content-type: application/json' -d '{"speed":3}'
 ```
 
-## Temperature, humidity, CO2, light and PM2.5
+## Temperature, humidity, CO2, light, PM2.5 and the UPS
 
 Every minute, on the minute, `src/climate.ts` saves the latest temperature, humidity, CO2 and light of each device that has any of them to `climate_readings` in `data/home.db`: one row per device per minute (`device`, `at` in ms, `temperature` °C, `humidity` %, `co2` ppm, `illuminance` lx; null for what a device doesn't have). Sensors are found by their device class (`temperature`, `humidity`, `carbon_dioxide`, `illuminance`). Diagnostic sensors, such as a switch's own chip temperature, aren't recorded. Zigbee sensors only report when a value changes, so a row repeats the last reading until the next one arrives. Nothing is saved while a device is offline or the broker is down, so a gap means "unknown". Today that's the porch sensor (`porch_sensor`) and the living-room board (`living-room`, see `sensors/`); a new sensor is picked up without code changes. PM2.5 (device class `pm25`, the air purifier) is saved the same way in `pm25`, µg/m³. CO2, light and PM2.5 were added later: their columns are added to an existing table at startup, and their history starts then.
 
 The **Climate** tab (thermometer on the rail) charts each one, temperature, humidity, CO2 and light separately (only what the device has), over 24 h, 7 days or 30 days (one switch for every chart), refreshed each minute while the tab is open. Hover a chart to read a value.
 
 A rain sensor's raining-or-not flag (a `binary_sensor` with object id `rain`, e.g. Zigbee2MQTT's `rain_sensor`) is saved the same way, each minute, to `rain_readings` (`device`, `at`, `rain` 1/0). The climate charts shade the times it rained in light blue, with a **Rain** key above the chart when there's any, the card's headline adds **Raining** or **Dry**, and the hover tip says which. Over 7 or 30 days a bucket is shaded if it rained at any point in it.
+
+The UPS (the CyberPower CP1600EPFCLCD on the Mac) is published by a NUT bridge outside this repo (`~/homesvc/nut`, device `ups`). It is recorded in the same table: a device with an `input_voltage` sensor is taken for a UPS, and each minute gets its mains voltage (`voltage`, V), what its outputs draw (`power`, W), its charge (`battery`, %) and `on_battery` (1 while its status isn't *Online…*, i.e. a power cut). Its card on the Climate tab charts mains voltage, power drawn and battery, shades power cuts in light orange with a **Power cut** key (a bucket counts if it was on battery at any point in it), and the hover tip says *on battery* or *on mains*. Smart plugs' power and voltage aren't recorded. The UPS's sensors aren't on/off readings, so it never sets off the alarm; it is also switched off under **Settings → Sensors**, since its bridge restarting would otherwise count as a board going offline.
 
 ```bash
 curl localhost:8090/api/climate                          # devices with history
