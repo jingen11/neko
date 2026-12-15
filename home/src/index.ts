@@ -8,6 +8,7 @@ import { registerMcp } from "./mcp.ts";
 import { setRecording, startFrigate } from "./frigate.ts";
 import { automation, automationLogs, automations, checkCode, createAutomation, deleteAutomation, onAutomation, reference, restartAutomation, startAutomations, updateAutomation } from "./automations.ts";
 import { climateDevices, rainReadings, readings, startClimate } from "./climate.ts";
+import { solar, solarDays, solarReadings, startSolar } from "./solar.ts";
 
 const app = Fastify({ logger: { level: "info" } });
 
@@ -350,6 +351,27 @@ app.get<{ Querystring: { hours?: number } }>(
   },
 );
 
+/** The solar inverter now (see solar.ts): power, today's and lifetime yield, status, strings. {"configured": false} without SOLAR_HOST. */
+app.get("/api/solar", async () => solar());
+
+/** Solar power over the last `hours` (default 24), averaged so there are at most ~720 points, like the climate charts. */
+app.get<{ Querystring: { hours?: number } }>(
+  "/api/solar/history",
+  { schema: { querystring: { type: "object", properties: { hours: { type: "integer", minimum: 1, maximum: 24 * 366 } } } } },
+  async (req) => {
+    const hours = req.query.hours ?? 24;
+    const span = hours * 3_600_000;
+    return { hours, items: solarReadings(Date.now() - span, span / 720) };
+  },
+);
+
+/** kWh made each day over the last `days` (default 30), today so far included. */
+app.get<{ Querystring: { days?: number } }>(
+  "/api/solar/days",
+  { schema: { querystring: { type: "object", properties: { days: { type: "integer", minimum: 1, maximum: 3660 } } } } },
+  async (req) => ({ days: req.query.days ?? 30, items: solarDays(req.query.days ?? 30) }),
+);
+
 /**
  * Automations: scripts that work the house (see AUTOMATIONS.md for what a script can do).
  *   GET    /api/automations              every script, with whether it runs (state: running | stopped | error, and error)
@@ -409,6 +431,7 @@ registerMcp(app);
 start(app.log);
 startFrigate(app.log);
 startClimate(app.log);
+startSolar(app.log);
 startAutomations(app.log);
 // Frigate records only while the alarm is armed
 setRecording(status().armed);

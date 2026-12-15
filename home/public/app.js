@@ -1293,11 +1293,80 @@ function climateHtml(){
       ${pm?climChart(d.id,'pm25','PM2.5','µg/m³','var(--pm25)',items,from,to):''}
     </article>`;}).join('')}`;
 }
+/* ---------- solar: the Huawei inverter (read by the server every 30 s, solar.ts) ----------
+   Uses the Climate tab's time range and chart; its history is kept under SOLAR_ID in clim.data so the hover works. */
+const SOLAR_ID='__solar';
+const sol={now:null,days:null,loading:false};
+async function loadSolar(){
+  if(sol.loading)return; sol.loading=true;
+  const hours=clim.hours;
+  try{
+    const [now,hist,days]=await Promise.all([
+      fetch('api/solar').then(r=>r.ok?r.json():null),
+      fetch(`api/solar/history?hours=${hours}`).then(r=>r.ok?r.json():null),
+      fetch('api/solar/days?days=30').then(r=>r.ok?r.json():null)]);
+    if(now)sol.now=now;
+    if(hist)clim.data.set(SOLAR_ID,{hours,items:hist.items});
+    if(days)sol.days=days.items;
+  }catch{} finally{sol.loading=false;}
+  if(page==='solar')renderPanel();
+}
+setInterval(()=>{if(page==='solar'&&!document.hidden)loadSolar();},30_000);
+/** W as "850 W" or "3.42 kW"; kWh as "28.9 kWh" or "16.3 MWh" */
+const fmtW=w=>typeof w!=='number'?'—':Math.abs(w)>=1000?`${(w/1000).toFixed(2)} kW`:`${Math.round(w)} W`;
+const fmtKwh=k=>typeof k!=='number'?'—':k>=1000?`${(k/1000).toFixed(1)} MWh`:`${k.toFixed(1)} kWh`;
+/** the last 30 days' yield as bars; a day with no record is an empty slot */
+function solarDaysChart(items){
+  const byDay=new Map((items||[]).map(r=>[r.day,r.yield])),days=[];
+  const key=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+  for(let i=29;i>=0;i--){const d=new Date();d.setHours(12,0,0,0);d.setDate(d.getDate()-i);days.push({d,v:byDay.get(key(d))});}
+  const vals=days.map(x=>x.v).filter(v=>typeof v==='number');
+  const head=`<div class="clim-head"><span class="label">Energy per day</span>`;
+  if(!vals.length)return `<div class="clim">${head}</div><p class="note">No days yet. Each day's total is saved while the panels produce.</p></div>`;
+  const ticks=climTicks(0,Math.max(...vals)*1.05),y1=ticks.at(-1);
+  const plotW=CW-CL-CR,slot=plotW/days.length,Y=v=>CT+(1-v/y1)*(CH-CT-CB);
+  const lbl=d=>d.toLocaleDateString(undefined,{day:'numeric',month:'short'});
+  const avg=vals.reduce((a,b)=>a+b,0)/vals.length;
+  return `<div class="clim">${head}<span class="clim-range mono">avg ${avg.toFixed(1)} kWh/day</span></div>
+    <div class="sol-plot"><svg viewBox="0 0 ${CW} ${CH}" role="img" aria-label="Solar energy per day over the last 30 days: average ${avg.toFixed(1)} kWh, best ${Math.max(...vals).toFixed(1)} kWh">
+      ${ticks.map(v=>`<line class="clim-grid" x1="${CL}" x2="${CW-CR}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}"/><text class="clim-ax" x="${CL-6}" y="${(Y(v)+3.5).toFixed(1)}" text-anchor="end">${fmtAx(v)}</text>`).join('')}
+      ${days.map((x,i)=>typeof x.v!=='number'?'':`<rect class="sol-bar${i===days.length-1?' today':''}" x="${(CL+i*slot+slot*.15).toFixed(1)}" y="${Y(x.v).toFixed(1)}" width="${(slot*.7).toFixed(1)}" height="${(CH-CB-Y(x.v)).toFixed(1)}" rx="1.5"><title>${lbl(x.d)}: ${x.v.toFixed(2)} kWh${i===days.length-1?' (so far)':''}</title></rect>`).join('')}
+      ${[0,14,29].map((i,k)=>`<text class="clim-ax" x="${(CL+i*slot+slot/2).toFixed(1)}" y="${CH-4}" text-anchor="${['start','middle','end'][k]}">${lbl(days[i].d)}</text>`).join('')}
+    </svg></div></div>`;
+}
+/** the Solar tab: what the inverter does now, today's power curve and the last 30 days */
+function solarHtml(){
+  const s=sol.now;
+  const head=headHtml('Solar',s?.model?`Huawei ${esc(s.model)}: what the panels make`:'What the panels make');
+  if(!s)return `${head}<p class="empty">Loading…</p>`;
+  if(!s.configured)return `${head}<p class="empty">No inverter set up. Set SOLAR_HOST (and SOLAR_PORT, SOLAR_UNIT) in neko-home's .env and restart it.</p>`;
+  if(!clim.data.get(SOLAR_ID)||clim.data.get(SOLAR_ID).hours!==clim.hours)setTimeout(loadSolar);
+  const items=clim.data.get(SOLAR_ID)?.hours===clim.hours?clim.data.get(SOLAR_ID).items:[];
+  const to=Date.now(),from=to-clim.hours*3_600_000;
+  const strings=(s.strings||[]).map((p,i)=>`<div class="stat"><span class="label">PV${i+1}</span><strong>${typeof p.voltage==='number'?`${Math.round(p.voltage)} V`:'—'}</strong><span class="note mono">${typeof p.current==='number'?`${p.current.toFixed(2)} A`:''}</span></div>`).join('');
+  return `${head}
+    <article class="panel-card${s.producing?' on':' off'}">
+      <div class="card-head"><div><span class="label">${esc(s.statusText||'Inverter')}</span><strong class="big">${s.available?fmtW(s.power):'Offline'}</strong>
+        ${!s.available?`<p class="note">The inverter isn't answering${s.error?` (${esc(s.error)})`:''}. Nothing is recorded until it's back.</p>`:''}</div></div>
+      <div class="stats">
+        <div class="stat"><span class="label">Today</span><strong>${fmtKwh(s.dailyYield)}</strong></div>
+        <div class="stat"><span class="label">Total</span><strong>${fmtKwh(s.totalYield)}</strong></div>
+        <div class="stat"><span class="label">Panels</span><strong>${fmtW(s.inputPower)}</strong></div>
+      </div>
+      ${strings?`<div class="stats">${strings}<div class="stat"><span class="label">Inside</span><strong>${typeof s.temperature==='number'&&s.producing?`${fmt1(s.temperature)} °C`:'—'}</strong></div></div>`:''}
+    </article>
+    <div class="tabs clim-tabs" role="group" aria-label="Time range">${Object.entries(CLIM_RANGES).map(([k,n])=>`<button data-crange="${k}" aria-pressed="${Number(k)===clim.hours}">${n}</button>`).join('')}</div>
+    <article class="panel-card">
+      ${climChart(SOLAR_ID,'power','Power','W','var(--solar)',items,from,to)}
+      ${solarDaysChart(sol.days)}
+      <p class="note">Production only: without a power meter the inverter can't tell what the house uses or what goes to the grid.</p>
+    </article>`;
+}
 // range buttons and the hover crosshair, delegated so they survive the panel's live redraws
 panel.addEventListener('click',ev=>{
   const b=ev.target.closest('[data-crange]'); if(!b)return;
   clim.hours=Number(b.dataset.crange); try{localStorage.setItem('climate-hours',clim.hours);}catch{}
-  renderPanel(); loadClimate();
+  renderPanel(); if(page==='solar')loadSolar(); else loadClimate();
 });
 function climHover(ev){
   const p=ev.target.closest?.('.clim-plot'); 
@@ -2201,7 +2270,7 @@ function renderPanel(){
   }
   // the device form: don't redraw under the caret or an open dropdown (its values are kept in `edit`)
   if(page==='devices'&&edit.id&&!edit.busy&&f&&panel.contains(f)&&f.closest('.dev-edit')&&f.matches('input,select'))return;
-  const html=page==='devices'?devicesHtml():page==='climate'?climateHtml():overviewHtml();
+  const html=page==='devices'?devicesHtml():page==='climate'?climateHtml():page==='solar'?solarHtml():overviewHtml();
   if(panel._html===html)return;
   panel._html=html; morph(panel,html);
   if(page==='devices')bindDevices();
@@ -2356,6 +2425,7 @@ function goPage(p){
   if(p==='automations')loadAutomations();
   if(p==='alarm'||p==='settings')loadAlarm();
   if(p==='climate')loadClimate();
+  if(p==='solar')loadSolar();
   document.querySelectorAll('button.rail-btn').forEach(x=>x.dataset.page===p?x.setAttribute('aria-current','page'):x.removeAttribute('aria-current'));
   panel.scrollTop=0; render();
 }

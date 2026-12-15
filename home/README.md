@@ -157,6 +157,22 @@ curl 'localhost:8090/api/rain?hours=24'                  # rain share per bucket
 sqlite3 data/home.db "SELECT datetime(at/1000,'unixepoch','localtime'), temperature, humidity FROM climate_readings WHERE device='porch_sensor' ORDER BY at DESC LIMIT 10"
 ```
 
+## Solar
+
+`src/solar.ts` reads the Huawei SUN2000-5KTL-L1 inverter over Modbus TCP every 30 s: `SOLAR_HOST=192.168.0.78`, `SOLAR_PORT=6607` (the inverter's own port with newer firmware; 502 through an SDongle), `SOLAR_UNIT=0` in `.env`. Without `SOLAR_HOST` it stays off. It only reads; nothing is written to the inverter. One connection is kept open and requests go one at a time, with a second's wait after connecting: the inverter's port is slow and takes very few clients. It keeps answering at night, in standby (*Standby: no sun*).
+
+What it reads: PV input power and AC output power (W), today's and lifetime yield (kWh), status, each string's voltage and current, grid voltage and frequency, efficiency and internal temperature. There's no power meter on the inverter, so grid import/export and the house's own use aren't known; Huawei's DTSU666-H meter would add them on the same connection (registers 37100+).
+
+- **History:** each minute's reading goes to `solar_readings` (`at`, `input_power`, `power`, `daily_yield`, `total_yield`) in `data/home.db`, and each day's total to `solar_days` (`day` as the server's local date, `yield` kWh). The day's total is only updated while the inverter is producing, because after midnight its counter still shows yesterday's until the morning.
+- **MQTT:** published like an ESPHome board, with Home Assistant discovery (device `solar`), so it shows up in the device list and boards and automations can use it: `solar/sensor/<object>/state` for `power`, `input_power`, `daily_yield`, `total_yield`, `status`, and the diagnostic `grid_voltage`, `grid_frequency`, `efficiency`, `temperature`, `pv<n>_voltage`, `pv<n>_current`; `solar/status` is `online`/`offline`. All retained. The MQTT user (`MQTT_USERNAME`) needs write access to `homeassistant/sensor/solar/#` and `solar/#`. The internal temperature is diagnostic, so the Climate tab doesn't take the inverter for a room sensor.
+- **Solar tab** (solar panel on the rail): power now and status, today's and lifetime yield, each string, the power curve over 24 h, 7 days or 30 days (the Climate tab's range switch), and the last 30 days' yield as bars.
+
+```bash
+curl localhost:8090/api/solar                       # now
+curl 'localhost:8090/api/solar/history?hours=24'    # power, averaged to at most ~720 points
+curl 'localhost:8090/api/solar/days?days=30'        # kWh per day
+```
+
 ## ねこ's house tools (MCP)
 
 `POST /mcp` is an MCP server (Streamable HTTP, stateless) so ねこ can work the lights and fans by voice, through the Hermes `neko` profile. It lives here, not in `server/`, because neko-home already holds the MQTT connection and knows what each switch drives.
@@ -214,5 +230,8 @@ Live updates are server-sent events on `/api/events`; `flush_interval -1` sends 
 | `GET /api/alarm/alarms?limit=&beforeAt=&beforeId=&since=` | alarms across every armed stretch, newest first (`since` also counts those after that time) |
 | `GET /api/alarm/sessions?limit=` | past armed sessions, newest first |
 | `GET /api/alarm/sessions/:id/events` | what the sensors did during one session |
+| `GET /api/solar` | the inverter now: `power`, `inputPower` (W), `dailyYield`, `totalYield` (kWh), `status`, `statusText`, `producing`, `strings`, `available`; `{"configured": false}` without `SOLAR_HOST` |
+| `GET /api/solar/history?hours=` | solar power over the last `hours` (default 24), at most ~720 points |
+| `GET /api/solar/days?days=` | kWh per day over the last `days` (default 30), today so far included |
 | `POST /mcp` | MCP server for ねこ's house tools (see above) |
 | `GET /health` | `{"status":"ok","mqtt":true}` |
