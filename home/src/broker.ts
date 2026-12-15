@@ -503,6 +503,19 @@ function onDiscover(topic: string, text: string) {
   }
 }
 
+const connectHooks: (() => void)[] = [];
+/** Run `fn` each time the broker connects or reconnects (solar.ts announces the inverter again then). */
+export function onConnect(fn: () => void) {
+  connectHooks.push(fn);
+}
+
+/** Publish for another part of neko-home: solar.ts announces the inverter and its readings this way. False while the broker is down. */
+export function publish(topic: string, payload: string, retain = true): boolean {
+  if (!client || !connected) return false;
+  client.publish(topic, payload, { retain });
+  return true;
+}
+
 export function start(log: { info: (m: string) => void; warn: (m: string) => void }) {
   client = mqtt.connect(config.mqttUrl, {
     username: config.mqttUsername || undefined,
@@ -515,6 +528,7 @@ export function start(log: { info: (m: string) => void; warn: (m: string) => voi
     emit({ type: "broker", connected });
     log.info(`mqtt connected to ${config.mqttUrl}`);
     client!.subscribe([`${config.discoveryPrefix}/#`, "esphome/discover/#", ...byStateTopic.keys(), ...bySpeedTopic.keys(), ...byAvailTopic.keys()]);
+    for (const fn of connectHooks) fn();
   });
   client.on("close", () => {
     if (!connected) return;

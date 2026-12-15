@@ -10,6 +10,7 @@
   --warm:#f39a38; --warm-ink:#b85a08; --warm-weak:rgb(243 154 56 / .14);
   --co2:#7a5af8; --light:#c99400; --pm25:#c2417c; /* Climate charts: CO2, light and PM2.5 */
   --volt:#0e8f8f; --power:#d4513b; /* Climate charts: a UPS's mains voltage and power */
+  --solar:#e08a00; /* Solar tab */
   --ok:#0f9d6a; --ok-weak:rgb(15 157 106 / .14); --off:#93a1b8;
   --shadow:0 12px 40px rgb(16 43 83 / .1),0 2px 6px rgb(16 43 83 / .05);
   --r-sm:10px; --r-md:14px; --r-lg:20px;
@@ -478,6 +479,11 @@ button.tool:active img{transform:scale(.88)}
 .clim-plot svg{display:block;width:100%;height:auto;overflow:visible}
 .clim-grid{stroke:var(--line);stroke-width:1}
 .clim-ax{fill:var(--muted);stroke:none;font:500 10px var(--f-mono)}
+.sol-plot svg{display:block;width:100%;height:auto;overflow:visible}
+.sol-bar{fill:var(--solar);opacity:.75}
+.sol-bar.today{opacity:1}
+.sol-bar:hover{opacity:1}
+.stat .note{display:block;font-size:12px;margin-top:2px}
 .clim-tip{position:absolute;top:-6px;transform:translate(-50%,-100%);padding:4px 8px;border-radius:8px;background:var(--ink);color:#fff;
   font-size:12px;white-space:nowrap;pointer-events:none;box-shadow:var(--shadow)}
 .clim-tip b{font-weight:600;margin-right:4px}

@@ -51,4 +51,10 @@ export const config = {
   ntfyUrl: process.env.NTFY_URL ?? "",
   /** opened when a notification is tapped */
   dashboardUrl: process.env.DASHBOARD_URL ?? "https://dash.home.je-dev.com",
+  /** Huawei SUN2000 inverter, read over Modbus TCP (solar.ts); no solar while the host is empty */
+  solarHost: process.env.SOLAR_HOST ?? "",
+  /** 6607 on the inverter's own Wi-Fi/LAN with newer firmware; 502 through an SDongle */
+  solarPort: Number(process.env.SOLAR_PORT ?? 6607),
+  /** Modbus unit (slave) id: 0 on the inverter's own port, 1 through an SDongle */
+  solarUnit: Number(process.env.SOLAR_UNIT ?? 0),
 };
