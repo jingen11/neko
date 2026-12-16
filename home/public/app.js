@@ -1257,7 +1257,7 @@ function multiChart(id,label,unit,series,items,from,to){
   const valsOf=x=>items.map(r=>r[x.key]).filter(v=>typeof v==='number');
   const rng=x=>{const v=valsOf(x);return v.length?[Math.min(...v),Math.max(...v)]:null;};
   const legend=`<span class="clim-legend">${series.map(x=>{const r=x.own&&rng(x);
-    return `<span><i class="${x.dash?'dash':''}" style="${x.dash?`color:${x.color}`:`background:${x.color}`}"></i>${esc(x.name)}${r?` <span class="mono">${fmt1(r[0])}–${fmt1(r[1])} ${esc(x.own)}</span>`:''}</span>`;}).join('')}</span>`;
+    return `<span><i style="background:${x.color}"></i>${esc(x.name)}${r?` <span class="mono">${fmt1(r[0])}–${fmt1(r[1])} ${esc(x.own)}</span>`:''}</span>`;}).join('')}</span>`;
   const head=`<div class="clim-head"><span class="label">${label}</span>${legend}`;
   const axis=series.filter(x=>!x.own),vals=axis.flatMap(valsOf);
   if(!vals.length)return `<div class="clim">${head}</div><p class="note">No readings yet. One is saved each minute.</p></div>`;
@@ -1272,7 +1272,7 @@ function multiChart(id,label,unit,series,items,from,to){
     const pts=items.filter(r=>typeof r[x.key]==='number'); if(!pts.length)return '';
     let d='',prev=null; for(const r of pts){d+=`${prev&&r.at-prev.at<=gap?'L':'M'}${X(r.at).toFixed(1)},${Ys(x,r[x.key]).toFixed(1)}`;prev=r;}
     const last=pts.at(-1);
-    return `<path d="${d}" fill="none" stroke="${x.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"${x.dash?' stroke-dasharray="5 3"':''}/>
+    return `<path d="${d}" fill="none" stroke="${x.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
       <circle cx="${X(last.at).toFixed(1)}" cy="${Ys(x,last[x.key]).toFixed(1)}" r="4" fill="${x.color}" stroke="#fff" stroke-width="2"/>`;}).join('');
   const now=series.map(x=>{const l=items.filter(r=>typeof r[x.key]==='number').at(-1);return l?`${x.name} ${fmt1(l[x.key])} ${x.own||unit}`:null;}).filter(Boolean).join(', ');
   return `<div class="clim">${head}</div>
@@ -1394,11 +1394,14 @@ function solarHtml(){
     <article class="panel-card">
       ${multiChart(SOLAR_ID,'Output','W',[
         {key:'power',name:'AC output',color:'var(--solar)'},
-        ...(s.strings||[]).map((_,i)=>({key:`pv${i+1}`,name:`PV${i+1}`,color:`var(--pv${i+1},var(--muted))`,
-          detail:r=>typeof r[`pv${i+1}V`]==='number'?` ${Math.round(r[`pv${i+1}V`])} V ${r[`pv${i+1}A`].toFixed(2)} A`:''})),
-        {key:'efficiency',name:'Efficiency',color:'var(--sol-eff)',own:'%',dash:true},
-        {key:'temperature',name:'Inside',color:'var(--sol-temp)',own:'°C',dash:true}],items,from,to)}
-      <p class="note">Solid lines are in W on the axis: AC output (what the inverter sends to the house and grid) and each string's power (V × A). Dashed lines are stretched to the chart's height, their ranges in the legend: efficiency (AC ÷ panel power, from 100 W) and the temperature inside (while it produces). Hover for every value.</p>
+        {key:'efficiency',name:'Efficiency',color:'var(--pv1)',own:'%'},
+        {key:'temperature',name:'Inside',color:'var(--sol-temp)',own:'°C'}],items,from,to)}
+      <p class="note">The axis is AC output in W, what the inverter sends to the house and grid. Efficiency (AC output ÷ panel power, while the panels give at least 100 W) and the temperature inside (while it produces) are each stretched to the chart's height: their ranges are in the legend, their values in the hover.</p>
+    </article>
+    <article class="panel-card">
+      ${multiChart(SOLAR_ID,'Strings','W',(s.strings||[]).map((_,i)=>({key:`pv${i+1}`,name:`PV${i+1}`,color:`var(--pv${i+1},var(--muted))`,
+        detail:r=>typeof r[`pv${i+1}V`]==='number'?` ${Math.round(r[`pv${i+1}V`])} V ${r[`pv${i+1}A`].toFixed(2)} A`:''})),items,from,to)}
+      <p class="note">Each string's power is its voltage × current; together they make the panel power.</p>
     </article>
     <article class="panel-card">
       ${solarDaysChart(sol.days)}
