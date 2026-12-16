@@ -399,20 +399,18 @@ const ROOF_SURF=[];
 /* The front porch roof, shared with the semi-D neighbour like the main roof: a north slope (trapezoid) rising from the
    front eave to a straight top edge on the house's front wall, just under the master toilet's louvre (x 61..121, sill
    at UB+175), and a sloped hip (triangle) on the east. The west side carries on over the neighbour's porch, drawn faded.
-   East of the house the same tiles carry on south as the side-pavement canopy (x 624..730), down to z=540. */
+   The side-yard roofs (below) start under its east eave. */
 (function(){
-  const zFront=-660, zWall=6, zSideEnd=540, xW=-1, xE=730, xTop=121, xHouseEdge=624;
+  const zFront=-660, zWall=6, xW=-1, xE=730, xTop=121, xHouseEdge=624;
   const yEave=276, yTop=400; // the top edge is 40 cm under the louvre: higher, the hip would cover the master front window
   const hipY=x=>yEave+(xE-x)*(yTop-yEave)/(xE-xTop); // the east hip's height depends on x only
   const thickness=9;
   const A=[xW,yEave,zFront],B=[xE,yEave,zFront],C=[xE,yEave,zWall],Tw=[xW,yTop,zWall],Te=[xTop,yTop,zWall];
-  // the side canopy carries on the hip's own plane, so its east eave stays at the porch's height down to z=540
-  const S1=[xHouseEdge,hipY(xHouseEdge),zWall],S3=[xE,yEave,zSideEnd],S4=[xHouseEdge,hipY(xHouseEdge),zSideEnd];
-  const faces=[[A,Tw,Te],[A,Te,B],[B,Te,C],[S1,C,S3],[S1,S3,S4]]; // north trapezoid, east hip, side canopy
+  const faces=[[A,Tw,Te],[A,Te,B],[B,Te,C]]; // north trapezoid, east hip
   const top=[],bottom=[],fascia=[];
   for(const f of faces){top.push(...f.flat());bottom.push(...f.map(([x,y,z])=>[x,y-thickness,z]).reverse().flat());}
-  // the exposed eaves get a fascia: front, then east down the side canopy
-  for(const [p,q] of [[A,B],[B,C],[C,S3]]){
+  // the exposed eaves get a fascia: front and east
+  for(const [p,q] of [[A,B],[B,C]]){
     const pl=[p[0],p[1]-thickness,p[2]],ql=[q[0],q[1]-thickness,q[2]];
     fascia.push(...p,...q,...ql,...p,...ql,...pl);
   }
@@ -430,16 +428,13 @@ const ROOF_SURF=[];
   const fasciaMaterial=M.roofEdge.clone();
   fasciaMaterial.side=THREE.DoubleSide;
   surface(fascia,fasciaMaterial);
-  // trims: the eaves, the hip, the flashing along the wall, and the side canopy's house-side edge
+  // trims: the eaves, the hip and the flashing along the wall
   const lo=([x,y,z])=>[x,y-3,z];
   branch(G.proof,lo(A),lo(B),3.5,M.roofEdge);
   branch(G.proof,lo(B),lo(C),3.5,M.roofEdge);
-  branch(G.proof,lo(C),lo(S3),3.5,M.roofEdge);
   branch(G.proof,[B[0],B[1]+1,B[2]],[Te[0],Te[1]+1,Te[2]],4.5,M.roofEdge); // hip
   branch(G.proof,[xW,yTop+1,zWall],[xTop,yTop+1,zWall],3,M.roofEdge);       // top edge, under the louvre
   branch(G.proof,[xTop,yTop+1,zWall],[xHouseEdge,hipY(xHouseEdge)+1,zWall],3,M.roofEdge); // hip meets the wall
-  branch(G.proof,lo(S1),lo(S4),3.5,M.roofEdge);
-  branch(G.proof,lo(S4),lo(S3),3.5,M.roofEdge);
   // the neighbour's porch roof: the mirror image over the party wall (x=-1), faded
   const mx=([x,y,z])=>[-2-x,y,z];
   const ghost=M.ghost.clone();ghost.side=THREE.DoubleSide;
@@ -451,32 +446,25 @@ const ROOF_SURF=[];
 
 })();
 
-// The rear side and back canopies retain their current geometry and height.
+/* The side-yard and back-yard roofs all start from the groove between the floors (the upper slab's edge, UB-15..UB),
+   at its middle, and slope down away from the house at the same pitch (24 cm in 1.8 m):
+   - the side canopy (x 624..730, z 6..540) from the east wall at x=624, tucked under the porch roof's east eave
+   - the rear side roof (x 714..894, z 540..1542) from the ground floor's east wall at x=714, under the upper corridor;
+     where it meets the side canopy (z=540) it's about 12 cm higher, its north fascia closing the step
+   - the back-yard roof (z 1434..1542) from the back wall, meeting the rear side roof at a hip along the corner's
+     diagonal, (714,1434) to (894,1542): both reach the same eave height there
+   The paving outside the side sliding door is under the upper corridor, which shelters it: no roof of its own. */
 (function(){
-  // Cover the previously exposed paving outside the ground-floor side sliding door
-  // (east wall x=624, door opening z=570..750). This piece is tucked BELOW the
-  // upper corridor: highest point y=242, under its underside at approx. y=250.
-  // It meets the already tiled side canopy at x=714 without projecting above
-  // the garden, and ends at z=840 where the main building widens.
-  const D1=[624,242,540], D2=[714,234,540];
-  const D3=[714,234,840], D4=[624,242,840];
-  roofQuad(G.proof,D1,D2,D3,D4,8,roofMaterial);
-  // Only the newly exposed front and wall-side eaves are trimmed; do not
-  // introduce a seam across the joint with the existing side roof.
-  branch(G.proof,D1,D2,3.5,M.roofEdge);
-  branch(G.proof,D4,D1,3.5,M.roofEdge);
-
-  // The rear side (east) and back-yard (south) roofs are two trapezoids meeting at a hip along the corner's diagonal,
-  // from the inner corner (714,1434) to the outer one (894,1542). Both slope down outwards to the porch roof's eave
-  // height (2.76 m) from 3.00 m against the house, so their planes meet exactly on that line. The east one runs beside
-  // the upper corridor (x<714), just under its railing clamps (UB+42), and starts where the side canopy ends (z=540),
-  // overlapping it by 10 cm: it steps up about 20 cm from the side canopy there, its north fascia closing the step.
-  const IN=[714,300,1434], OUT=[894,276,1542];
-  const S1=[714,300,530], S2=[894,276,530];   // east roof's north end
-  const B1=[6,300,1434], B4=[6,276,1542];     // south roof's west end, at the party wall
-  roofQuad(G.proof,S1,S2,OUT,IN,8,roofMaterial); // east trapezoid
-  roofQuad(G.proof,B1,IN,OUT,B4,8,roofMaterial); // south trapezoid
-  [[S1,S2],[S2,OUT],[IN,S1],[B1,IN],[OUT,B4],[B4,B1]].forEach(([p,q])=>branch(G.proof,p,q,4,M.roofEdge));
+  const yStart=UB-7.5, fall=24/180;
+  const sideY=x=>yStart-(x-624)*fall, rearY=x=>yStart-(x-714)*fall, eave=rearY(894);
+  const P1=[624,yStart,6], P2=[730,sideY(730),6], P3=[730,sideY(730),540], P4=[624,yStart,540];
+  roofQuad(G.proof,P1,P2,P3,P4,8,roofMaterial); // side canopy
+  const IN=[714,yStart,1434], OUT=[894,eave,1542];
+  const S1=[714,yStart,540], S2=[894,eave,540];  // rear side roof's north end
+  const B1=[6,yStart,1434], B4=[6,eave,1542];    // back-yard roof's west end, at the party wall
+  roofQuad(G.proof,S1,S2,OUT,IN,8,roofMaterial); // rear side trapezoid
+  roofQuad(G.proof,B1,IN,OUT,B4,8,roofMaterial); // back-yard trapezoid
+  [[P1,P2],[P2,P3],[P3,P4],[P4,P1],[S1,S2],[S2,OUT],[IN,S1],[B1,IN],[OUT,B4],[B4,B1]].forEach(([p,q])=>branch(G.proof,p,q,4,M.roofEdge));
   branch(G.proof,[IN[0],IN[1]+1,IN[2]],[OUT[0],OUT[1]+1,OUT[2]],4.5,M.roofEdge); // the hip
 })();
 
