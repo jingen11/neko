@@ -26,7 +26,7 @@ Room ids (`ROOMS` in `public/app.js`):
 |---|---|
 | Ground | `lobby`, `living`, `stairs`, `work`, `dining`, `kitchen`, `wc-g` |
 | Upper | `master`, `wc-m`, `uliving`, `wc-u`, `bed2`, `bed1`, `corridor` |
-| Outside | `porch`, `garden`, `yard` |
+| Outside | `porch`, `garden`, `yard`, `roof` (the solar panels: click one in the 3D house) |
 
 Door and window sensors (Zigbee contact or vibration sensors, once Zigbee2MQTT runs with `homeassistant: true`) go on an **opening** instead of a room, by the Zigbee2MQTT friendly name:
 
