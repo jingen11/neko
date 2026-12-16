@@ -51,6 +51,14 @@ export const config = {
   ntfyUrl: process.env.NTFY_URL ?? "",
   /** opened when a notification is tapped */
   dashboardUrl: process.env.DASHBOARD_URL ?? "https://dash.home.je-dev.com",
+  /** Frigate's own API without login (published on 127.0.0.1:5000 only), for snapshots on demand; none while empty */
+  frigateUrl: process.env.FRIGATE_URL ?? "",
+  /** Frigate's go2rtc API (published on 127.0.0.1:1984 only), for full-resolution frames; Frigate's detect-size frame while empty */
+  go2rtcUrl: process.env.GO2RTC_URL ?? "",
+  /** a llama.cpp server with a vision model (--mmproj), e.g. http://192.168.0.100:8080 on the UM890; no laundry check while empty */
+  visionUrl: process.env.VISION_URL ?? "",
+  /** the Frigate cameras that look at where the laundry hangs, checked when it starts to rain (laundry.ts) */
+  laundryCameras: (process.env.LAUNDRY_CAMERAS ?? "back_door_cam,side_corridor,back_corridor").split(",").map((c) => c.trim()).filter(Boolean),
   /** Huawei SUN2000 inverter, read over Modbus TCP (solar.ts); no solar while the host is empty */
   solarHost: process.env.SOLAR_HOST ?? "",
   /** 6607 on the inverter's own Wi-Fi/LAN with newer firmware; 502 through an SDongle */

@@ -5,7 +5,8 @@ import { isOpening, isRoom, openings, rooms } from "./areas.ts";
 import { addAway, alarmDevices, alarms, alarmsSince, aways, clearOverride, clearSiren, DAYS, type Day, events, isDate, isTime, onAlarm, periods, removeAway, sessions, setArmed, setDeviceArmed, setPeriods, status } from "./alarm.ts";
 import { config, layout, LOAD_KINDS, saveLayout, type Load } from "./config.ts";
 import { registerMcp } from "./mcp.ts";
-import { setRecording, startFrigate } from "./frigate.ts";
+import { isCamera, setRecording, snapshotNow, startFrigate } from "./frigate.ts";
+import { checkLaundry, lastLaundryCheck, startLaundry } from "./laundry.ts";
 import { automation, automationLogs, automations, checkCode, createAutomation, deleteAutomation, onAutomation, reference, restartAutomation, startAutomations, updateAutomation } from "./automations.ts";
 import { climateDevices, rainReadings, readings, startClimate } from "./climate.ts";
 import { solar, solarDays, solarReadings, startSolar } from "./solar.ts";
@@ -425,6 +426,23 @@ app.get<{ Params: { id: number }; Querystring: { limit?: number; before?: number
   async (req) => automationLogs(req.params.id, req.query.limit ?? 100, req.query.before),
 );
 
+/** what a Frigate camera sees right now (frigate.ts snapshotNow) */
+app.get<{ Params: { cam: string } }>("/api/cameras/:cam/snapshot", async (req, reply) => {
+  if (!isCamera(req.params.cam)) return reply.code(404).send({ error: "no such camera" });
+  try {
+    return reply.type("image/jpeg").header("cache-control", "no-store").send(await snapshotNow(req.params.cam));
+  } catch (err) {
+    return reply.code(502).send({ error: (err as Error).message });
+  }
+});
+/** the laundry-in-the-rain check (laundry.ts): the last result, or run one now (notifications only when asked) */
+app.get("/api/laundry", async () => lastLaundryCheck());
+app.post<{ Body: { notify?: boolean } | undefined }>(
+  "/api/laundry/check",
+  { schema: { body: { type: ["object", "null"], properties: { notify: { type: "boolean" } }, additionalProperties: false } } },
+  async (req) => checkLaundry("manual", req.body?.notify === true, app.log),
+);
+
 /** ねこ's tools for the lights, fans and air purifiers, for the Hermes neko profile (see mcp.ts). */
 registerMcp(app);
 
@@ -433,6 +451,7 @@ startFrigate(app.log);
 startClimate(app.log);
 startSolar(app.log);
 startAutomations(app.log);
+startLaundry(app.log);
 // Frigate records only while the alarm is armed
 setRecording(status().armed);
 onAlarm((s) => setRecording(s.armed));
