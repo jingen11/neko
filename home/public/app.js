@@ -446,7 +446,7 @@ const ROOF_SURF=[];
   surface([[A,Tw,Te],[A,Te,B],[B,Te,C]].flatMap(f=>f.map(mx).flat()),ghost,G.nb);
   const roofY=sideY; // the corridor-safe link below meets the side canopy's south end
 
-  // Keep the original front porch supports and under-roof beam.
+  // The two front porch pillars and the beam under the roof: the only pillars (the side and back canopies have none).
   box(G.proof,20,46,0,272,-555,-529,M.wall);
   box(G.proof,578,604,0,272,-555,-529,M.wall);
   box(G.proof,-6,644,264,273,-666,-646,M.concrete);
@@ -458,8 +458,6 @@ const ROOF_SURF=[];
   roofQuad(G.proof,T1,T2,T3,T4,8,roofMaterial);
   branch(G.proof,T2,T3,3.5,M.roofEdge);
   branch(G.proof,T4,T1,3.5,M.roofEdge);
-  // Outer supports remain solely on the paving, never on the lawn.
-  for(const z of [-540,-100,330])box(G.proof,720,728,0,226,z-9,z+9,M.wall);
 })();
 
 // The rear side and back canopies retain their current geometry and height.
@@ -487,10 +485,6 @@ const ROOF_SURF=[];
   roofQuad(G.proof,B1,IN,OUT,B4,8,roofMaterial); // south trapezoid
   [[S1,S2],[S2,OUT],[IN,S1],[B1,IN],[OUT,B4],[B4,B1]].forEach(([p,q])=>branch(G.proof,p,q,4,M.roofEdge));
   branch(G.proof,[IN[0],IN[1]+1,IN[2]],[OUT[0],OUT[1]+1,OUT[2]],4.5,M.roofEdge); // the hip
-
-  // Supports only on the outer boundary edges, each up to the roof's underside.
-  for(const z of [790,1240])box(G.proof,878,892,0,198,z-12,z+12,M.wall);
-  for(const x of [54,250,446,642,838])box(G.proof,x-12,x+12,0,204,1522,1536,M.wall);
 })();
 
 /* ---------- site ---------- */
