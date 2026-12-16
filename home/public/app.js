@@ -404,10 +404,10 @@ const ROOF_SURF=[];
   const zFront=-660, zWall=6, zSideEnd=540, xW=-1, xE=730, xTop=121, xHouseEdge=624;
   const yEave=276, yTop=400; // the top edge is 40 cm under the louvre: higher, the hip would cover the master front window
   const hipY=x=>yEave+(xE-x)*(yTop-yEave)/(xE-xTop); // the east hip's height depends on x only
-  const sideY=x=>364-(x-319)*(88/333); // the side canopy's south end keeps its old height (it meets the rear canopies)
   const thickness=9;
   const A=[xW,yEave,zFront],B=[xE,yEave,zFront],C=[xE,yEave,zWall],Tw=[xW,yTop,zWall],Te=[xTop,yTop,zWall];
-  const S1=[xHouseEdge,hipY(xHouseEdge),zWall],S3=[xE,sideY(xE),zSideEnd],S4=[xHouseEdge,sideY(xHouseEdge),zSideEnd];
+  // the side canopy carries on the hip's own plane, so its east eave stays at the porch's height down to z=540
+  const S1=[xHouseEdge,hipY(xHouseEdge),zWall],S3=[xE,yEave,zSideEnd],S4=[xHouseEdge,hipY(xHouseEdge),zSideEnd];
   const faces=[[A,Tw,Te],[A,Te,B],[B,Te,C],[S1,C,S3],[S1,S3,S4]]; // north trapezoid, east hip, side canopy
   const top=[],bottom=[],fascia=[];
   for(const f of faces){top.push(...f.flat());bottom.push(...f.map(([x,y,z])=>[x,y-thickness,z]).reverse().flat());}
@@ -439,25 +439,16 @@ const ROOF_SURF=[];
   branch(G.proof,[xW,yTop+1,zWall],[xTop,yTop+1,zWall],3,M.roofEdge);       // top edge, under the louvre
   branch(G.proof,[xTop,yTop+1,zWall],[xHouseEdge,hipY(xHouseEdge)+1,zWall],3,M.roofEdge); // hip meets the wall
   branch(G.proof,lo(S1),lo(S4),3.5,M.roofEdge);
-  branch(G.proof,lo(S4),[714,sideY(714)-3,zSideEnd],3.5,M.roofEdge);
+  branch(G.proof,lo(S4),lo(S3),3.5,M.roofEdge);
   // the neighbour's porch roof: the mirror image over the party wall (x=-1), faded
   const mx=([x,y,z])=>[-2-x,y,z];
   const ghost=M.ghost.clone();ghost.side=THREE.DoubleSide;
   surface([[A,Tw,Te],[A,Te,B],[B,Te,C]].flatMap(f=>f.map(mx).flat()),ghost,G.nb);
-  const roofY=sideY; // the corridor-safe link below meets the side canopy's south end
-
   // The two front porch pillars and the beam under the roof: the only pillars (the side and back canopies have none).
   box(G.proof,20,46,0,272,-555,-529,M.wall);
   box(G.proof,578,604,0,272,-555,-529,M.wall);
   box(G.proof,-6,644,264,273,-666,-646,M.concrete);
 
-  // Corridor-safe tapered link: at z=540 it shares the SAME exact edge with
-  // the single-piece porch/side canopy, then steps down to the rear side roof.
-  const T1=[714,roofY(714),zSideEnd],T2=[730,roofY(730),zSideEnd];
-  const T3=[730,231.866667,660],T4=[714,234,660];
-  roofQuad(G.proof,T1,T2,T3,T4,8,roofMaterial);
-  branch(G.proof,T2,T3,3.5,M.roofEdge);
-  branch(G.proof,T4,T1,3.5,M.roofEdge);
 })();
 
 // The rear side and back canopies retain their current geometry and height.
@@ -476,11 +467,13 @@ const ROOF_SURF=[];
   branch(G.proof,D4,D1,3.5,M.roofEdge);
 
   // The rear side (east) and back-yard (south) roofs are two trapezoids meeting at a hip along the corner's diagonal,
-  // from the inner corner (714,1434) to the outer one (894,1542): both slope down outwards to the same 2.10 m eave,
-  // so their planes meet exactly on that line. The east one starts OUTSIDE the corridor so it doesn't overlap it.
-  const IN=[714,234,1434], OUT=[894,210,1542];
-  const S1=[714,234,660], S2=[894,210,660];   // east roof's north end (the corridor link meets S1..S2's plane)
-  const B1=[6,234,1434], B4=[6,210,1542];     // south roof's west end, at the party wall
+  // from the inner corner (714,1434) to the outer one (894,1542). Both slope down outwards to the porch roof's eave
+  // height (2.76 m) from 3.00 m against the house, so their planes meet exactly on that line. The east one runs beside
+  // the upper corridor (x<714), just under its railing clamps (UB+42), and starts where the side canopy ends (z=540),
+  // overlapping it by 10 cm: it steps up about 20 cm from the side canopy there, its north fascia closing the step.
+  const IN=[714,300,1434], OUT=[894,276,1542];
+  const S1=[714,300,530], S2=[894,276,530];   // east roof's north end
+  const B1=[6,300,1434], B4=[6,276,1542];     // south roof's west end, at the party wall
   roofQuad(G.proof,S1,S2,OUT,IN,8,roofMaterial); // east trapezoid
   roofQuad(G.proof,B1,IN,OUT,B4,8,roofMaterial); // south trapezoid
   [[S1,S2],[S2,OUT],[IN,S1],[B1,IN],[OUT,B4],[B4,B1]].forEach(([p,q])=>branch(G.proof,p,q,4,M.roofEdge));
