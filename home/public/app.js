@@ -163,25 +163,6 @@ function railing(g,ax,c,a,b,base){
   const n=Math.max(1,Math.round((b-a)/110));
   for(let i=0;i<=n;i++){const x=a+(b-a)*i/n;P(x-2.5,x+2.5,12,104,5,M.steel,true);}
 }
-function hipRoof(g,x0,x1,z0,z1,y,rise,mat){
-  const w=x1-x0,xc=(x0+x1)/2,h=y+rise;
-  const A=[x0,y,z0],B=[x1,y,z0],C=[x1,y,z1],D=[x0,y,z1];
-  const R1=[xc,h,z0+w/2],R2=[xc,h,z1-w/2];
-  // A pitched hip roof with individually mapped charcoal clay roof tiles.
-  const triangles=[[A,R1,B],[C,R2,D],[B,R1,R2],[B,R2,C],[D,R2,R1],[D,R1,A]];
-  const pos=[],uv=[];
-  for(const face of triangles)for(const p of face){pos.push(...p);uv.push(p[0]/160,p[2]/140);}
-  const geo=new THREE.BufferGeometry();
-  geo.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
-  geo.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
-  geo.computeVertexNormals();
-  const m=new THREE.Mesh(geo,roofMaterial);m.castShadow=true;m.receiveShadow=true;g.add(m);
-  box(g,x0,x1,y-8,y-1,z0-5,z0+5,M.roofEdge);
-  box(g,x0,x1,y-8,y-1,z1-5,z1+5,M.roofEdge);
-  box(g,x0-5,x0+5,y-8,y-1,z0,z1,M.roofEdge);
-  box(g,x1-5,x1+5,y-8,y-1,z0,z1,M.roofEdge);
-  box(g,xc-5,xc+5,h-3,h+3,R1[2],R2[2],M.roofEdge);
-}
 function branch(group,a,b,r,material){
   const p=new THREE.Vector3(...a),q=new THREE.Vector3(...b),delta=new THREE.Vector3().subVectors(q,p);
   const mesh=new THREE.Mesh(new THREE.CylinderGeometry(Math.max(1,r*.68),r,delta.length(),7),material);
@@ -334,7 +315,74 @@ swingLeaf('door-bed2',u,314,1270,90,Math.PI/2,M.idoor,UB,Math.PI/2);
 
 /* ---------- roofs ---------- */
 slab(G.roof,rect(-1,631,-1,1441),UB+H+12,12,M.wall);
-hipRoof(G.roof,-50,680,-50,1490,UB+H+12,155,M.roof);
+/* One hip roof shared with the semi-D neighbour: the ridge runs east–west across the party wall (x=-1), so our half
+   has three faces, the north and south slopes (trapezoids) and a sloped hip on the east end. Our west side carries on
+   over the neighbour's half, drawn faded like their house. */
+const RF={y:UB+H+12,rise:360,z0:-50,z1:1490,xw:-1,xe:680,hip:400};
+RF.zr=(RF.z0+RF.z1)/2; RF.top=RF.y+RF.rise; RF.xr=RF.xe-RF.hip; // ridge's east end
+RF.pitch=Math.atan2(RF.rise,RF.zr-RF.z0); RF.slope=Math.hypot(RF.rise,RF.zr-RF.z0);
+function roofHalf(g,xw,xe,mat,edges){
+  const xr=xe-Math.sign(xe-xw)*RF.hip;
+  const A=[xw,RF.y,RF.z0],B=[xe,RF.y,RF.z0],C=[xe,RF.y,RF.z1],D=[xw,RF.y,RF.z1],Re=[xr,RF.top,RF.zr],Rw=[xw,RF.top,RF.zr];
+  const pos=[],uv=[];
+  for(const face of [[A,Rw,Re],[A,Re,B],[D,C,Re],[D,Re,Rw],[B,Re,C]])for(const q of face){pos.push(...q);uv.push(q[0]/160,q[2]/140);}
+  const geo=new THREE.BufferGeometry();
+  geo.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+  geo.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
+  geo.computeVertexNormals();
+  const m=new THREE.Mesh(geo,mat);m.castShadow=edges;m.receiveShadow=edges;g.add(m);
+  if(!edges)return;
+  const [lo,hi]=[Math.min(xw,xe),Math.max(xw,xe)];
+  box(g,lo,hi,RF.y-8,RF.y-1,RF.z0-5,RF.z0+5,M.roofEdge); // north and south eaves
+  box(g,lo,hi,RF.y-8,RF.y-1,RF.z1-5,RF.z1+5,M.roofEdge);
+  box(g,xe-5,xe+5,RF.y-8,RF.y-1,RF.z0,RF.z1,M.roofEdge); // east eave
+  box(g,Math.min(xw,xr),Math.max(xw,xr),RF.top-3,RF.top+3,RF.zr-5,RF.zr+5,M.roofEdge); // ridge
+  branch(g,B,Re,4,M.roofEdge); branch(g,C,Re,4,M.roofEdge); // hips
+}
+roofHalf(G.roof,RF.xw,RF.xe,roofMaterial,true);
+roofHalf(G.nb,RF.xw,-667,(()=>{const m=M.ghost.clone();m.side=THREE.DoubleSide;return m;})(),false);
+
+/* Solar panels: 12 in portrait (113 × 228 cm), PV1's 5 on the north slope and PV2's 7 on the south, two rows each
+   (the east hip narrows the slopes towards the ridge). ROOF_SURF outlines each row for the Roof location. */
+const ROOF_SURF=[];
+(function(){
+  const PW=113,PL=228,GAP=2,LIFT=8,WEST=30;
+  const c=document.createElement('canvas');c.width=120;c.height=240;
+  const q=c.getContext('2d');
+  q.fillStyle='#c5cbd1';q.fillRect(0,0,120,240); // aluminium frame
+  q.fillStyle='#172338';q.fillRect(3,3,114,234);
+  q.strokeStyle='rgba(150,175,210,.35)';q.lineWidth=1;
+  for(let i=1;i<6;i++){q.beginPath();q.moveTo(3+i*19,3);q.lineTo(3+i*19,237);q.stroke();}
+  for(let i=1;i<10;i++){q.beginPath();q.moveTo(3,3+i*23.4);q.lineTo(117,3+i*23.4);q.stroke();}
+  const tex=new THREE.CanvasTexture(c);tex.colorSpace=THREE.SRGBColorSpace||undefined;
+  tex.anisotropy=Math.min(8,renderer.capabilities.getMaxAnisotropy());
+  const glass=new THREE.MeshStandardMaterial({map:tex,roughness:.32,metalness:.25});
+  const frame=new THREE.MeshStandardMaterial({color:0xc5cbd1,roughness:.5,metalness:.6});
+  const mats=[frame,frame,glass,frame,frame,frame];
+  const geo=new THREE.BoxGeometry(PW,4,PL);
+  const cos=Math.cos(RF.pitch),sin=Math.sin(RF.pitch);
+  // side 1: north slope (rises as z grows), -1: south (rises as z falls); t: how far up the slope, 0 eave to 1 ridge
+  const onSlope=(side,x,t,lift)=>[x,RF.y+RF.rise*t+lift*cos,(side>0?RF.z0+(RF.zr-RF.z0)*t:RF.z1-(RF.z1-RF.zr)*t)-side*lift*sin];
+  function rows(side,counts){
+    let t=.1;
+    for(const n of counts){
+      const t1=t+PL/RF.slope;
+      for(let i=0;i<n;i++){
+        const x=RF.xw+WEST+PW/2+i*(PW+GAP);
+        const m=new THREE.Mesh(geo,mats);
+        m.position.set(...onSlope(side,x,(t+t1)/2,LIFT));
+        m.rotation.x=side>0?-RF.pitch:RF.pitch;
+        if(side<0)m.rotation.y=Math.PI; // so the cells' texture reads up the slope on both sides
+        m.castShadow=true;m.receiveShadow=true;G.roof.add(m);
+      }
+      const x0=RF.xw+WEST-4,x1=RF.xw+WEST+n*(PW+GAP)-GAP+4;
+      ROOF_SURF.push([onSlope(side,x0,t-.006,LIFT+4),onSlope(side,x1,t-.006,LIFT+4),onSlope(side,x1,t1+.006,LIFT+4),onSlope(side,x0,t1+.006,LIFT+4)]);
+      t=t1+.015;
+    }
+  }
+  rows(1,[3,2]);  // PV1, north
+  rows(-1,[4,3]); // PV2, south
+})();
 // The upstairs front elevation has a triangular gable and a smaller tiled hood over
 // its three-panel window. Both are cosmetic, not changes to the existing floor plan.
 (function(){
@@ -668,6 +716,7 @@ const ROOMS=[
   {id:'corridor',name:'Corridor',lv:'u',p:[[624,540],[714,540],[714,1434],[314,1434],[314,1124],[624,1124]]},
   {id:'porch',name:'Porch',lv:'out',p:rect(6,624,-654,6)},
   {id:'garden',name:'Garden',lv:'out',p:rect(730,887,-654,550)},
+  {id:'roof',name:'Roof',lv:'out',p:rect(RF.xw,RF.xe,RF.z0,RF.z1),y:RF.top,surf:ROOF_SURF},
   {id:'yard',name:'Side & back yard',lv:'out',p:[[624,-654],[730,-654],[730,550],[887,550],[887,1527],[6,1527],[6,1434],[714,1434],[714,840],[624,840]]},
 ];
 const LVNAME={out:'Outside',g:'Ground floor',u:'Upper floor'};
@@ -679,8 +728,14 @@ ROOMS.forEach(r=>{
     minx=Math.min(minx,q[0]);maxx=Math.max(maxx,q[0]);minz=Math.min(minz,q[1]);maxz=Math.max(maxz,q[1]);});
   a/=2; r.area=Math.abs(a)/10000; r.c=[cx/(6*a),cz/(6*a)]; r.span=Math.max(maxx-minx,maxz-minz);
   const mat=new THREE.MeshBasicMaterial({color:0x0a84ff,transparent:true,opacity:0,depthWrite:false,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-2});
-  const m=new THREE.Mesh(new THREE.ShapeGeometry(shape(r.p)),mat);
-  m.rotation.x=Math.PI/2; m.position.y=BASE[r.lv]; m.userData.room=r; m.renderOrder=5;
+  // a room up off the ground (the roof) is drawn on its own 3D surface, quads [[x,y,z]×4]; the rest flat on its floor
+  let m;
+  if(r.surf){
+    const pos=r.surf.flatMap(([a,b,c,d])=>[a,b,c,a,c,d].flat());
+    const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+    m=new THREE.Mesh(geo,mat);
+  } else {m=new THREE.Mesh(new THREE.ShapeGeometry(shape(r.p)),mat);m.rotation.x=Math.PI/2;m.position.y=BASE[r.lv];}
+  m.userData.room=r; m.renderOrder=5;
   r.mesh=m; G.ov.add(m); ROOM_BY_ID[r.id]=r;
 });
 
@@ -942,7 +997,7 @@ function select(r){
   sel=r;
   if(r){
     if(r.lv!==view){view=r.lv;markView();applyVisibility();}
-    const y=(r.lv==='u'?UB:0)/100, c=[r.c[0]/100,y,r.c[1]/100], d=r.span/100*1.25+4.5;
+    const y=(r.y??(r.lv==='u'?UB:0))/100, c=[r.c[0]/100,y,r.c[1]/100], d=r.span/100*1.25+4.5;
     flyTo([c[0]+d*.3,y+d*1.25,c[2]+d*.45],c);
   } else {const p=PRESET[view];flyTo(p.pos,p.tgt);}
   render();
@@ -2414,7 +2469,7 @@ function buildTags(){
   // rooms with a sensor get a bubble (from the whole-house view too); the rest of this floor a quiet name
   ROOMS.filter(r=>devicesIn(r).length?(r.lv===view||view==='out'):r.lv===view).forEach(r=>{
     const s=roomState(r),sensor=s.st!=='none';
-    const y=(r.lv==='u'?UB+(sensor?160:40):r.lv==='g'?(sensor?150:30):40)/100;
+    const y=(r.y!==undefined?r.y+40:r.lv==='u'?UB+(sensor?160:40):r.lv==='g'?(sensor?150:30):40)/100;
     addTag('room:'+r.id,r,new THREE.Vector3(r.c[0]/100,y,r.c[1]/100),sensor?(s.st==='on'?' on':s.st==='clear'?'':' off'):' quiet',`${r.name}: ${WORD[s.st]}`,
       sensor?`<span class="bubble">${roomIcon(r)}<span><b>${WORD[s.st]}${s.st==='on'&&typeof s.dist==='number'?' · '+metres(s.dist):''}</b><small>${esc(r.name)}</small></span></span><span class="pin"></span>`
         :`<span class="bubble">${roomIcon(r)}<span>${esc(r.name)}</span></span>`);
