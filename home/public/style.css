@@ -11,6 +11,8 @@
   --co2:#7a5af8; --light:#c99400; --pm25:#c2417c; /* Climate charts: CO2, light and PM2.5 */
   --volt:#0e8f8f; --power:#d4513b; /* Climate charts: a UPS's mains voltage and power */
   --solar:#e08a00; /* Solar tab */
+  --pv1:#257de0; --pv2:#f47230; /* Solar tab: the strings (categorical slots 1 and 2) */
+  --sol-temp:#008a17; /* Solar tab: the inverter's temperature, beside AC output (orange) and efficiency (--pv1 blue) */
   --ok:#0f9d6a; --ok-weak:rgb(15 157 106 / .14); --off:#93a1b8;
   --shadow:0 12px 40px rgb(16 43 83 / .1),0 2px 6px rgb(16 43 83 / .05);
   --r-sm:10px; --r-md:14px; --r-lg:20px;
@@ -487,6 +489,10 @@ button.tool:active img{transform:scale(.88)}
 .clim-tip{position:absolute;top:-6px;transform:translate(-50%,-100%);padding:4px 8px;border-radius:8px;background:var(--ink);color:#fff;
   font-size:12px;white-space:nowrap;pointer-events:none;box-shadow:var(--shadow)}
 .clim-tip b{font-weight:600;margin-right:4px}
+.clim-legend{margin-left:auto;display:inline-flex;flex-wrap:wrap;justify-content:flex-end;gap:4px 10px;font-size:12px;color:var(--muted)}
+.clim-legend span{display:inline-flex;align-items:center;gap:4px}
+.clim-legend i{width:10px;height:3px;border-radius:2px}
+.tip-key{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:4px;vertical-align:baseline}
 
 /* ---------- Automations tab: the panel widens so code reads at a normal measure ---------- */
 .hud.wide{width:min(880px,calc(100vw - var(--rail) - var(--edge) * 4))}

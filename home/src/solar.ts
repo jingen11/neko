@@ -15,12 +15,14 @@ import { config } from "./config.ts";
  *
  * The readings are:
  *   - kept in memory for GET /api/solar
- *   - recorded in home.db once a minute (solar_readings) and as one total per day (solar_days)
+ *   - recorded in home.db once a minute (solar_readings, and each string's in solar_string_readings) and as one total
+ *     per day (solar_days)
  *   - published to MQTT like an ESPHome board, with Home Assistant discovery, so the device list shows it and boards
  *     (the pixel clock) and automations can use it:  solar/sensor/<object>/state, solar/status online|offline
  *
  * The inverter's Modbus port is slow and takes very few clients at once: one connection is kept open, requests go one at
  * a time, and it waits a second after connecting (it drops requests sent sooner). It keeps answering at night, in standby.
+ * Each poll is one read of 32016..32115, so the strings and the totals are from the same moment.
  */
 
 const POLL_MS = 30_000;
@@ -222,6 +224,8 @@ export const solar = (): SolarState => state;
 
 let modbus: Modbus | null = null;
 let stringCount = 0;
+let oneRead = true;
+let log: { info: (m: string) => void; warn: (m: string) => void } = console;
 
 async function poll() {
   const m = modbus!;
@@ -233,9 +237,25 @@ async function poll() {
     stringCount = Math.min(u16(await m.read(30071, 1), 0) ?? 2, 8);
     announce();
   }
-  const pv = stringCount ? await m.read(32016, stringCount * 2) : Buffer.alloc(0);
-  const b = await m.read(32064, 52); // 32064..32115
-  const o = (reg: number) => reg - 32064;
+  // One read, 32016..32115 (the 24 strings' voltage and current, then power, grid, yields), so every value is from the
+  // same moment. An inverter that refuses the strings it doesn't have (modbus exception 2) gets two reads from then on.
+  let pv: Buffer, b: Buffer, base: number;
+  if (oneRead) {
+    try {
+      b = pv = await m.read(32016, 100);
+      base = 32016;
+    } catch (err) {
+      if (!/modbus exception/.test((err as Error).message)) throw err;
+      oneRead = false;
+      log.warn(`solar: the inverter refused one read of 32016..32115 (${(err as Error).message}), reading in two from now on`);
+      return poll();
+    }
+  } else {
+    pv = stringCount ? await m.read(32016, stringCount * 2) : Buffer.alloc(0);
+    b = await m.read(32064, 52); // 32064..32115
+    base = 32064;
+  }
+  const o = (reg: number) => reg - base;
   state.strings = Array.from({ length: stringCount }, (_, i) => ({ voltage: scale(i16(pv, i * 2), 10), current: scale(i16(pv, i * 2 + 1), 100) }));
   state.inputPower = i32(b, o(32064));
   state.gridVoltage = scale(u16(b, o(32069)), 10);
@@ -329,19 +349,36 @@ db.exec(`
     input_power REAL,                  -- W from the panels
     power       REAL,                  -- W out of the inverter
     daily_yield REAL,                  -- kWh today, as the inverter counts it
-    total_yield REAL                   -- kWh since it was installed
+    total_yield REAL,                  -- kWh since it was installed
+    temperature REAL                   -- °C inside the inverter, while it produces (it reads 0 in standby)
+  );
+  CREATE TABLE IF NOT EXISTS solar_string_readings (
+    at      INTEGER NOT NULL,          -- ms since epoch, on the minute (as solar_readings)
+    string  INTEGER NOT NULL,          -- 1 for PV1, 2 for PV2...
+    voltage REAL,                      -- V
+    current REAL,                      -- A
+    PRIMARY KEY (at, string)
   );
   CREATE TABLE IF NOT EXISTS solar_days (
     day   TEXT PRIMARY KEY,            -- YYYY-MM-DD, the server's local date
     yield REAL NOT NULL                -- kWh made that day
   );
 `);
-const qInsert = db.prepare("INSERT OR IGNORE INTO solar_readings (at, input_power, power, daily_yield, total_yield) VALUES (?, ?, ?, ?, ?)");
+// tables made before temperature was recorded get its column
+if (!(db.prepare("PRAGMA table_info(solar_readings)").all() as { name: string }[]).some((c) => c.name === "temperature"))
+  db.exec("ALTER TABLE solar_readings ADD COLUMN temperature REAL");
+const qInsert = db.prepare("INSERT OR IGNORE INTO solar_readings (at, input_power, power, daily_yield, total_yield, temperature) VALUES (?, ?, ?, ?, ?, ?)");
 const qDay = db.prepare("INSERT INTO solar_days (day, yield) VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET yield = MAX(yield, excluded.yield)");
 // node:sqlite binds JS numbers as REAL: the bucket is cast so `at / bucket` is integer division
 const qRange = db.prepare(`
-  SELECT (at / CAST(?1 AS INTEGER)) * CAST(?1 AS INTEGER) AS t, AVG(input_power) AS input_power, AVG(power) AS power
+  SELECT (at / CAST(?1 AS INTEGER)) * CAST(?1 AS INTEGER) AS t, AVG(input_power) AS input_power, AVG(power) AS power, AVG(temperature) AS temperature
   FROM solar_readings WHERE at >= ?2 GROUP BY at / CAST(?1 AS INTEGER) ORDER BY t
+`);
+const qStringInsert = db.prepare("INSERT OR IGNORE INTO solar_string_readings (at, string, voltage, current) VALUES (?, ?, ?, ?)");
+// a string's power is averaged as V×A minute by minute, not as average V × average A
+const qStringRange = db.prepare(`
+  SELECT (at / CAST(?1 AS INTEGER)) * CAST(?1 AS INTEGER) AS t, string, AVG(voltage) AS voltage, AVG(current) AS current, AVG(voltage * current) AS power
+  FROM solar_string_readings WHERE at >= ?2 GROUP BY at / CAST(?1 AS INTEGER), string ORDER BY t
 `);
 const qDays = db.prepare("SELECT day, yield FROM solar_days WHERE day >= ? ORDER BY day");
 
@@ -353,7 +390,8 @@ const localDay = (t: number) => {
 function sample(at: number) {
   // only a reading from this minute: a gap in the history means "the inverter didn't answer"
   if (!state.available || state.at === null || at - state.at > 90_000) return;
-  qInsert.run(at, state.inputPower, state.power, state.dailyYield, state.totalYield);
+  qInsert.run(at, state.inputPower, state.power, state.dailyYield, state.totalYield, state.producing ? state.temperature : null);
+  state.strings.forEach((s, i) => qStringInsert.run(at, i + 1, s.voltage, s.current));
   // the day's total only while it's producing: after midnight the counter still shows yesterday's until the morning
   if (state.producing && state.dailyYield !== null) qDay.run(localDay(at), state.dailyYield);
 }
@@ -362,13 +400,38 @@ export interface SolarReading {
   at: number;
   inputPower: number | null;
   power: number | null;
+  /** % (AC out ÷ DC in), only while the panels give at least EFFICIENCY_MIN_W: below that it's noise */
+  efficiency: number | null;
+  /** °C inside the inverter, while it produces */
+  temperature: number | null;
+  /** per string, from PV1: W (V×A), V and A; empty for minutes recorded before strings were */
+  strings: { power: number | null; voltage: number | null; current: number | null }[];
 }
+
+const EFFICIENCY_MIN_W = 100;
 
 /** Power since `since`, averaged into buckets of `bucket` ms. Minutes with no reading are left out. */
 export function solarReadings(since: number, bucket = MINUTE): SolarReading[] {
   const b = Math.max(MINUTE, Math.round(bucket / MINUTE) * MINUTE);
-  const round = (v: number | null) => (v === null ? null : Math.round(Number(v)));
-  return (qRange.all(b, since) as Record<string, number | null>[]).map((r) => ({ at: Number(r.t), inputPower: round(r.input_power), power: round(r.power) }));
+  const num = (v: unknown, dp: number) => (v === null || v === undefined ? null : Math.round(Number(v) * 10 ** dp) / 10 ** dp);
+  const strings = new Map<number, SolarReading["strings"]>();
+  for (const r of qStringRange.all(b, since) as Record<string, number | null>[]) {
+    const list = strings.get(Number(r.t)) ?? [];
+    list[Number(r.string) - 1] = { power: num(r.power, 0), voltage: num(r.voltage, 1), current: num(r.current, 2) };
+    strings.set(Number(r.t), list);
+  }
+  return (qRange.all(b, since) as Record<string, number | null>[]).map((r) => {
+    const inW = r.input_power === null ? null : Number(r.input_power);
+    const outW = r.power === null ? null : Number(r.power);
+    return {
+      at: Number(r.t),
+      inputPower: num(inW, 0),
+      power: num(outW, 0),
+      efficiency: inW !== null && outW !== null && inW >= EFFICIENCY_MIN_W ? num((outW / inW) * 100, 2) : null,
+      temperature: num(r.temperature, 1),
+      strings: Array.from(strings.get(Number(r.t)) ?? [], (s) => s ?? { power: null, voltage: null, current: null }),
+    };
+  });
 }
 
 /** kWh per day for the last `days` days (today included, so far); days with no record are left out */
@@ -378,8 +441,9 @@ export function solarDays(days: number): { day: string; yield: number }[] {
 
 // ---------- start ----------
 
-export function startSolar(log: { info: (m: string) => void; warn: (m: string) => void }) {
+export function startSolar(logger: { info: (m: string) => void; warn: (m: string) => void }) {
   if (!config.solarHost) return;
+  log = logger;
   modbus = new Modbus(config.solarHost, config.solarPort, config.solarUnit);
   let failures = 0;
   const tick = async () => {
@@ -418,5 +482,5 @@ export function startSolar(log: { info: (m: string) => void; warn: (m: string) =
     setTimeout(record, at + MINUTE - Date.now() + 50);
   };
   setTimeout(record, MINUTE - (Date.now() % MINUTE) + 50);
-  log.info(`solar: reading ${config.solarHost}:${config.solarPort} every ${POLL_MS / 1000} s`);
+  log.info(`solar: reading ${config.solarHost}:${config.solarPort} every ${POLL_MS / 1000} s, registers 32016..32115 in one read`);
 }
