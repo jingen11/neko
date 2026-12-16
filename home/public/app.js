@@ -396,85 +396,55 @@ const ROOF_SURF=[];
   branch(G.roof,[mid,apex,z-5],[x1,base,z-5],4,M.roofEdge);
   box(G.roof,x0-8,x1+8,base-7,base+1,z-9,z+20,M.roofEdge);
 })();
-// ONE continuous charcoal-tiled roof body: the pitched front porch flows straight
-// into the narrow east-side pavement canopy. There is no second roof edge, fascia,
-// or overlapping slab at the porch/side junction, and the garden remains uncovered.
+/* The front porch roof, shared with the semi-D neighbour like the main roof: a north slope (trapezoid) rising from the
+   front eave to a straight top edge on the house's front wall, just under the master toilet's louvre (x 61..121, sill
+   at UB+175), and a sloped hip (triangle) on the east. The west side carries on over the neighbour's porch, drawn faded.
+   East of the house the same tiles carry on south as the side-pavement canopy (x 624..730), down to z=540. */
 (function(){
-  const zFront=-660, zPorchRear=10, zSideEnd=540;
-  const xLeft=-14, xRidge=319, xHouseEdge=624, xPavementEdge=730;
-  const yEave=276, yRidge=364;
-  const rightPitch=(yRidge-yEave)/(652-xRidge);
-  const roofY=x=>x<=xRidge
-    ? yEave+(x-xLeft)*(yRidge-yEave)/(xRidge-xLeft)
-    : yRidge-(x-xRidge)*rightPitch;
+  const zFront=-660, zWall=6, zSideEnd=540, xW=-1, xE=730, xTop=121, xHouseEdge=624;
+  const yEave=276, yTop=400; // the top edge is 40 cm under the louvre: higher, the hip would cover the master front window
+  const hipY=x=>yEave+(xE-x)*(yTop-yEave)/(xE-xTop); // the east hip's height depends on x only
+  const sideY=x=>364-(x-319)*(88/333); // the side canopy's south end keeps its old height (it meets the rear canopies)
   const thickness=9;
-  const top=[], bottom=[], fascia=[];
-  const appendTriangle=(into,a,b,c)=>{into.push(...a,...b,...c);};
-  function quad(x0,x1,z0,z1){
-    const a=[x0,roofY(x0),z0],b=[x1,roofY(x1),z0];
-    const c=[x1,roofY(x1),z1],d=[x0,roofY(x0),z1];
-    appendTriangle(top,a,c,b);appendTriangle(top,a,d,c);
-    const lower=([x,y,z])=>[x,y-thickness,z];
-    appendTriangle(bottom,lower(a),lower(b),lower(c));
-    appendTriangle(bottom,lower(a),lower(c),lower(d));
+  const A=[xW,yEave,zFront],B=[xE,yEave,zFront],C=[xE,yEave,zWall],Tw=[xW,yTop,zWall],Te=[xTop,yTop,zWall];
+  const S1=[xHouseEdge,hipY(xHouseEdge),zWall],S3=[xE,sideY(xE),zSideEnd],S4=[xHouseEdge,sideY(xHouseEdge),zSideEnd];
+  const faces=[[A,Tw,Te],[A,Te,B],[B,Te,C],[S1,C,S3],[S1,S3,S4]]; // north trapezoid, east hip, side canopy
+  const top=[],bottom=[],fascia=[];
+  for(const f of faces){top.push(...f.flat());bottom.push(...f.map(([x,y,z])=>[x,y-thickness,z]).reverse().flat());}
+  // the exposed eaves get a fascia: front, then east down the side canopy
+  for(const [p,q] of [[A,B],[B,C],[C,S3]]){
+    const pl=[p[0],p[1]-thickness,p[2]],ql=[q[0],q[1]-thickness,q[2]];
+    fascia.push(...p,...q,...ql,...p,...ql,...pl);
   }
-  // A single L-shaped roof footprint: the porch over the driveway, plus ONLY
-  // the narrow x=624..730 strip beside (not above) the lawn.
-  quad(xLeft,xRidge,zFront,zPorchRear);
-  quad(xRidge,xHouseEdge,zFront,zPorchRear);
-  quad(xHouseEdge,xPavementEdge,zFront,zSideEnd);
-  const perimeter=[
-    [xLeft,zFront], [xRidge,zFront], [xPavementEdge,zFront],
-    [xPavementEdge,zSideEnd], [xHouseEdge,zSideEnd],
-    [xHouseEdge,zPorchRear], [xRidge,zPorchRear], [xLeft,zPorchRear]
-  ];
-  perimeter.forEach(([x0,z0],i)=>{
-    const [x1,z1]=perimeter[(i+1)%perimeter.length];
-    const a=[x0,roofY(x0),z0],b=[x1,roofY(x1),z1];
-    const c=[x1,roofY(x1)-thickness,z1],d=[x0,roofY(x0)-thickness,z0];
-    appendTriangle(fascia,a,b,c);appendTriangle(fascia,a,c,d);
-  });
-  // Exactly one tile-mapped mesh for the porch and the entire front side canopy.
-  // Mapping uses the same global scale as the main house roof.
-  function surface(vertices,material){
+  function surface(vertices,material,g=G.proof){
     const geo=new THREE.BufferGeometry(),tex=[];
     for(let i=0;i<vertices.length;i+=3)tex.push(vertices[i]/160,vertices[i+2]/140);
     geo.setAttribute('position',new THREE.Float32BufferAttribute(vertices,3));
     geo.setAttribute('uv',new THREE.Float32BufferAttribute(tex,2));
     geo.computeVertexNormals();
     const mesh=new THREE.Mesh(geo,material);
-    mesh.castShadow=mesh.receiveShadow=true;G.proof.add(mesh);
+    mesh.castShadow=mesh.receiveShadow=g===G.proof;g.add(mesh);
   }
   surface(top,roofMaterial);
   surface(bottom,M.concrete);
   const fasciaMaterial=M.roofEdge.clone();
   fasciaMaterial.side=THREE.DoubleSide;
   surface(fascia,fasciaMaterial);
-  // Trace the exposed eaves only. The inner porch-to-side seam deliberately
-  // has no trim, because the tile plane is physically continuous there.
-  const outline=[
-    [xLeft,zFront],[xRidge,zFront],[xPavementEdge,zFront],
-    [xPavementEdge,zSideEnd],[714,zSideEnd] // 714..730 joins transition below
-  ];
-  for(let i=0;i<outline.length-1;i++){
-    const [x0,z0]=outline[i],[x1,z1]=outline[i+1];
-    branch(G.proof,[x0,roofY(x0)-3,z0],[x1,roofY(x1)-3,z1],3.5,M.roofEdge);
-  }
-  // Rear side eave terminates at the corridor clearance line, while a slim
-  // transitional strip continues from x714..730 without cutting across it.
-  branch(G.proof,[xHouseEdge,roofY(xHouseEdge)-3,zSideEnd],
-                 [714,roofY(714)-3,zSideEnd],3.5,M.roofEdge);
-  branch(G.proof,[xHouseEdge,roofY(xHouseEdge)-3,zPorchRear],
-                 [xHouseEdge,roofY(xHouseEdge)-3,zSideEnd],3.5,M.roofEdge);
-  branch(G.proof,[xLeft,roofY(xLeft)-3,zPorchRear],
-                 [xRidge,roofY(xRidge)-3,zPorchRear],3.5,M.roofEdge);
-  branch(G.proof,[xRidge,roofY(xRidge)-3,zPorchRear],
-                 [xHouseEdge,roofY(xHouseEdge)-3,zPorchRear],3.5,M.roofEdge);
-  branch(G.proof,[xLeft,roofY(xLeft)-3,zFront],
-                 [xLeft,roofY(xLeft)-3,zPorchRear],3.5,M.roofEdge);
-  // The ridge runs front-to-back, pointing towards the upstairs toilet louvre.
-  branch(G.proof,[xRidge,yRidge+1,zFront],
-                 [xRidge,yRidge+1,zPorchRear],4.5,M.roofEdge);
+  // trims: the eaves, the hip, the flashing along the wall, and the side canopy's house-side edge
+  const lo=([x,y,z])=>[x,y-3,z];
+  branch(G.proof,lo(A),lo(B),3.5,M.roofEdge);
+  branch(G.proof,lo(B),lo(C),3.5,M.roofEdge);
+  branch(G.proof,lo(C),lo(S3),3.5,M.roofEdge);
+  branch(G.proof,[B[0],B[1]+1,B[2]],[Te[0],Te[1]+1,Te[2]],4.5,M.roofEdge); // hip
+  branch(G.proof,[xW,yTop+1,zWall],[xTop,yTop+1,zWall],3,M.roofEdge);       // top edge, under the louvre
+  branch(G.proof,[xTop,yTop+1,zWall],[xHouseEdge,hipY(xHouseEdge)+1,zWall],3,M.roofEdge); // hip meets the wall
+  branch(G.proof,lo(S1),lo(S4),3.5,M.roofEdge);
+  branch(G.proof,lo(S4),[714,sideY(714)-3,zSideEnd],3.5,M.roofEdge);
+  // the neighbour's porch roof: the mirror image over the party wall (x=-1), faded
+  const mx=([x,y,z])=>[-2-x,y,z];
+  const ghost=M.ghost.clone();ghost.side=THREE.DoubleSide;
+  surface([[A,Tw,Te],[A,Te,B],[B,Te,C]].flatMap(f=>f.map(mx).flat()),ghost,G.nb);
+  const roofY=sideY; // the corridor-safe link below meets the side canopy's south end
 
   // Keep the original front porch supports and under-roof beam.
   box(G.proof,20,46,0,272,-555,-529,M.wall);
