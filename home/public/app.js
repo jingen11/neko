@@ -12,7 +12,7 @@ const camera=new THREE.PerspectiveCamera(40,1,0.1,400);
 const controls=new THREE.OrbitControls(camera,renderer.domElement);
 controls.enableDamping=true; controls.maxPolarAngle=Math.PI*0.49; controls.minDistance=3; controls.maxDistance=70;
 
-scene.add(new THREE.HemisphereLight(0xffffff,0x8a8f86,0.75));
+const sky=new THREE.HemisphereLight(0xffffff,0x8a8f86,0.75); scene.add(sky);
 const sun=new THREE.DirectionalLight(0xfff4e2,0.85);
 sun.position.set(14,22,-9); sun.target.position.set(4,0,5);
 sun.castShadow=true; sun.shadow.mapSize.set(2048,2048);
@@ -2449,7 +2449,85 @@ function renderLink(){
 let pending=false;
 function render(){
   if(pending)return; pending=true;
-  requestAnimationFrame(()=>{pending=false;paint();renderPanel();renderCard();buildTags();renderLink();});
+  requestAnimationFrame(()=>{pending=false;readWeather();paint();renderPanel();renderCard();buildTags();renderLink();});
+}
+
+/* ---------- weather: rain and clouds over the house, from the sensors ----------
+   - rain: the rain sensor's flag (Zigbee2MQTT `rain`); how hard, from its `rain_intensity` (mV: ~10 dry, ~1300 to
+     ~3200 wet), as the share of streaks drawn
+   - clouds: in daylight (the solar inverter producing), how far the rain sensor's light cell's 20-minute average is
+     below today's maximum: 90% of it or more is clear, 40% or less overcast. Rain makes it at least mostly cloudy.
+     At night, without daylight to compare, only rain brings clouds.
+   Shown in the whole-house view only (rain would fall through the cut-away floors). Clouds dim the sun and sky and grey
+   the background; in a partly cloudy sky the sun now and then dims as a cloud passes in front of it. */
+const weather={rain:0,cloud:0,shown:{rain:0,cloud:0}};
+const entityEnding=suffix=>[...live.entities.values()].find(e=>e.id.endsWith(suffix)&&live.devices.get(e.device)?.available!==false);
+function readWeather(){
+  const flag=entityEnding('/rain'),mv=entityEnding('/rain_intensity')?.value;
+  const raining=flag?.value===true;
+  weather.rain=raining?Math.min(1,Math.max(.3,(typeof mv==='number'?mv:1500)/3000)):0;
+  const status=live.entities.get('solar/status')?.value;
+  const avg=entityEnding('/illuminance_average_20min')?.value,max=entityEnding('/illuminance_maximum_today')?.value;
+  const daylight=typeof status==='string'?status.startsWith('Producing'):typeof avg==='number'&&avg>1500;
+  let cloud=0;
+  if(daylight&&typeof avg==='number'&&typeof max==='number'&&max>0)cloud=Math.min(1,Math.max(0,(.9-avg/max)/.5));
+  weather.cloud=raining?Math.max(cloud,.75):cloud;
+  // a preview without waiting for the weather: ?wx_rain=0..1&wx_cloud=0..1 overrides the sensors
+  const q=new URLSearchParams(location.search);
+  if(q.has('wx_rain'))weather.rain=Math.min(1,Math.max(0,+q.get('wx_rain')||0));
+  if(q.has('wx_cloud'))weather.cloud=Math.min(1,Math.max(0,+q.get('wx_cloud')||0));
+}
+const WX=G.wx=new THREE.Group(); scene.add(WX); // in metres, like the camera
+// rain: short streaks falling in a box around the house and garden
+const DROPS=2400,RAIN={x0:-12,x1:22,z0:-16,z1:28,top:18};
+const dropPos=new Float32Array(DROPS*6),dropY=new Float32Array(DROPS);
+for(let i=0;i<DROPS;i++){const x=RAIN.x0+Math.random()*(RAIN.x1-RAIN.x0),z=RAIN.z0+Math.random()*(RAIN.z1-RAIN.z0);
+  dropY[i]=Math.random()*RAIN.top;dropPos.set([x,0,z,x-.04,0,z-.02],i*6);}
+const rainGeo=new THREE.BufferGeometry();rainGeo.setAttribute('position',new THREE.BufferAttribute(dropPos,3));
+const rainLines=new THREE.LineSegments(rainGeo,new THREE.LineBasicMaterial({color:0x8fa6bd,transparent:true,opacity:.55,depthWrite:false}));
+rainLines.frustumCulled=false; WX.add(rainLines);
+// clouds: soft puffs of a radial-gradient sprite, drifting slowly round the house
+const puffTex=(()=>{const c=document.createElement('canvas');c.width=c.height=128;const q=c.getContext('2d');
+  const g=q.createRadialGradient(64,64,4,64,64,62);g.addColorStop(0,'rgba(255,255,255,1)');g.addColorStop(.55,'rgba(255,255,255,.75)');g.addColorStop(1,'rgba(255,255,255,0)');
+  q.fillStyle=g;q.fillRect(0,0,128,128);const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace||undefined;return t;})();
+const CLOUDS=[];
+for(let i=0;i<10;i++){
+  const cl=new THREE.Group(),mat=new THREE.SpriteMaterial({map:puffTex,transparent:true,opacity:0,depthWrite:false,color:0xffffff});
+  const n=5+Math.floor(Math.random()*4);
+  for(let k=0;k<n;k++){const sp=new THREE.Sprite(mat),r=3+Math.random()*3.5;sp.scale.set(r*1.6,r,1);
+    sp.position.set((k-n/2)*2.2+Math.random(),Math.random()*1.4,Math.random()*3-1.5);cl.add(sp);}
+  // a ring around the house (centre ~(4,7) m), 26..44 m out and 4..9 m up: on the horizon whichever way the camera turns
+  const a=i/10*Math.PI*2+Math.random()*.4,d=26+Math.random()*18;
+  cl.position.set(4+Math.cos(a)*d,4+Math.random()*5,7+Math.sin(a)*d);
+  cl.userData={mat,rank:(i*7%10)/10+Math.random()*.08,angle:a,dist:d,speed:(.006+Math.random()*.008)};CLOUDS.push(cl);WX.add(cl);
+}
+// passing clouds: in a partly cloudy sky the sun now and then goes behind one, dimming the light for a few seconds
+// (three r128 can't soften real shadows, and the dashboard mostly looks down on the house, where little sky shows)
+let wxClock=0;
+let bgRef=scene.background,sceneBase=bgRef.clone(); // the theme's colour (readTheme swaps in a new one)
+const SUN0=sun.intensity,SKY0=sky.intensity,grey=new THREE.Color(0x8d969e),white=new THREE.Color(0xffffff);
+function stepWeather(dt){
+  WX.visible=view==='out';
+  // ease towards the sensors' state, so a change fades in over a few seconds
+  const k=Math.min(1,dt*.6);
+  weather.shown.rain+=(weather.rain-weather.shown.rain)*k; weather.shown.cloud+=(weather.cloud-weather.shown.cloud)*k;
+  const r=weather.shown.rain,c=weather.shown.cloud;
+  if(!noMotion.matches)wxClock+=dt;
+  // two slow waves; their peaks are the clouds crossing the sun, more often and deeper the cloudier it is (not overcast)
+  const crossing=Math.max(0,Math.sin(wxClock*.21)*Math.sin(wxClock*.077+1)-(1-c)*.6)/(.4+c*.6);
+  const behind=c<.75?Math.min(1,crossing*1.6)*c:0;
+  sun.intensity=SUN0*(1-.65*c)*(1-.55*behind); sky.intensity=SKY0*(1-.25*c);
+  if(scene.background!==bgRef){bgRef=scene.background;sceneBase=bgRef.clone();}
+  scene.background.copy(sceneBase).lerp(grey,.45*c);
+  for(const cl of CLOUDS){const u=cl.userData,on=Math.min(1,Math.max(0,(c-u.rank*.85)*4));
+    u.mat.opacity=.85*on; u.mat.color.copy(white).lerp(grey,Math.min(1,r*1.5+c*.35)); cl.visible=on>0;
+    if(!noMotion.matches){u.angle+=u.speed*dt*(1+c); cl.position.x=4+Math.cos(u.angle)*u.dist; cl.position.z=7+Math.sin(u.angle)*u.dist;}}
+  const n=Math.round(DROPS*r); rainGeo.setDrawRange(0,n*2); rainLines.visible=n>0;
+  if(n>0){
+    const fall=noMotion.matches?0:dt*(10+6*r);
+    for(let i=0;i<n;i++){let y=dropY[i]-fall; if(y<0)y+=RAIN.top; dropY[i]=y; dropPos[i*6+1]=y+.42; dropPos[i*6+4]=y;}
+    rainGeo.attributes.position.needsUpdate=true;
+  }
 }
 
 /* ---------- picking and controls ---------- */
@@ -2545,7 +2623,7 @@ function loop(now){
     if(k>=1)tween=null;
   }
   const dt=Math.min(.1,(now-(lastFrame??now))/1000); lastFrame=now;
-  stepLamps(); stepFans(dt); stepSwings(); stepShakes(now); controls.update(); renderer.render(scene,camera);
+  stepLamps(); stepFans(dt); stepSwings(); stepShakes(now); stepWeather(dt); controls.update(); renderer.render(scene,camera);
   placeTags(stage.clientWidth,stage.clientHeight);
   // the plan's north is -z: on screen it sits at the camera's azimuth, clockwise from up
   compass.style.transform=`rotate(${controls.getAzimuthalAngle()}rad)`;
