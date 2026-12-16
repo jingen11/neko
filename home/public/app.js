@@ -2466,16 +2466,17 @@ function addTag(key,r,v,cls,label,html){
 }
 function buildTags(){
   tags=[]; tagSeen=new Set();
-  // rooms with a sensor get a bubble (from the whole-house view too); the rest of this floor a quiet name
-  ROOMS.filter(r=>devicesIn(r).length?(r.lv===view||view==='out'):r.lv===view).forEach(r=>{
+  // only what isn't in its normal state gets a bubble: an occupied room, or a sensor that's offline (from the whole-house
+  // view too). The selected room keeps its name, so a click still says where you are.
+  ROOMS.filter(r=>{const st=roomState(r).st;return (st==='on'||st==='offline')&&(r.lv===view||view==='out')||r===sel;}).forEach(r=>{
     const s=roomState(r),sensor=s.st!=='none';
     const y=(r.y!==undefined?r.y+40:r.lv==='u'?UB+(sensor?160:40):r.lv==='g'?(sensor?150:30):40)/100;
     addTag('room:'+r.id,r,new THREE.Vector3(r.c[0]/100,y,r.c[1]/100),sensor?(s.st==='on'?' on':s.st==='clear'?'':' off'):' quiet',`${r.name}: ${WORD[s.st]}`,
       sensor?`<span class="bubble">${roomIcon(r)}<span><b>${WORD[s.st]}${s.st==='on'&&typeof s.dist==='number'?' · '+metres(s.dist):''}</b><small>${esc(r.name)}</small></span></span><span class="pin"></span>`
         :`<span class="bubble">${roomIcon(r)}<span>${esc(r.name)}</span></span>`);
   });
-  // every door or window with a sensor gets its own bubble, open or closed, on its floor and from the whole-house view
-  OPENINGS.filter(o=>(o.lv===view||view==='out')&&openingState(o).st!=='none').forEach(o=>{
+  // a door or window only while it's open, shaking (vibration) or its sensor is offline, on its floor and from the whole-house view
+  OPENINGS.filter(o=>{const st=openingState(o).st;return (o.lv===view||view==='out')&&(isAlert(st)||st==='offline');}).forEach(o=>{
     const st=openingState(o).st;
     addTag('op:'+o.id,ROOM_BY_ID[o.room],o.tagAt,isAlert(st)?' on':st==='closed'?' shut':' off',`${o.name}: ${OWORD[st]}`,
       `<span class="bubble">${openingIcon(o,st)}<span><b>${OWORD[st]}</b><small>${esc(o.name)}</small></span></span><span class="pin"></span>`);
