@@ -2459,8 +2459,13 @@ function render(){
      below today's maximum: 90% of it or more is clear, 40% or less overcast. Rain makes it at least mostly cloudy.
      At night, without daylight to compare, only rain brings clouds.
    Shown in the whole-house view only (rain would fall through the cut-away floors). Clouds dim the sun and sky and grey
-   the background; in a partly cloudy sky the sun now and then dims as a cloud passes in front of it. */
-const weather={rain:0,cloud:0,shown:{rain:0,cloud:0}};
+   the background; in a partly cloudy sky the sun now and then dims as a cloud passes in front of it.
+   - day and night: the solar inverter's status (producing or starting: day; standby: night). While it's offline or
+     shut down, the light cell's 20-minute average (over 1500 lx: day), and without that either, the clock (07:00–19:00).
+     Night darkens the sky to a deep blue, turns the sun into a dim, cool moonlight and, in the whole-house view, shows
+     stars where the clouds don't cover them, so the lit rooms' lamps stand out. In every view: the floors get darker
+     too, but not so dark they can't be read. */
+const weather={rain:0,cloud:0,night:0,shown:{rain:0,cloud:0,night:0}};
 const entityEnding=suffix=>[...live.entities.values()].find(e=>e.id.endsWith(suffix)&&live.devices.get(e.device)?.available!==false);
 function readWeather(){
   const flag=entityEnding('/rain'),mv=entityEnding('/rain_intensity')?.value;
@@ -2468,7 +2473,12 @@ function readWeather(){
   weather.rain=raining?Math.min(1,Math.max(.3,(typeof mv==='number'?mv:1500)/3000)):0;
   const status=live.entities.get('solar/status')?.value;
   const avg=entityEnding('/illuminance_average_20min')?.value,max=entityEnding('/illuminance_maximum_today')?.value;
-  const daylight=typeof status==='string'?status.startsWith('Producing'):typeof avg==='number'&&avg>1500;
+  const solarUp=live.devices.get('solar')?.available!==false;
+  const h=new Date().getHours();
+  const daylight=solarUp&&typeof status==='string'&&/^(Producing|Starting)/.test(status)?true
+    :solarUp&&typeof status==='string'&&status.startsWith('Standby')?false
+    :typeof avg==='number'?avg>1500:h>=7&&h<19;
+  weather.night=daylight?0:1;
   let cloud=0;
   if(daylight&&typeof avg==='number'&&typeof max==='number'&&max>0)cloud=Math.min(1,Math.max(0,(.9-avg/max)/.5));
   weather.cloud=raining?Math.max(cloud,.75):cloud;
@@ -2476,6 +2486,7 @@ function readWeather(){
   const q=new URLSearchParams(location.search);
   if(q.has('wx_rain'))weather.rain=Math.min(1,Math.max(0,+q.get('wx_rain')||0));
   if(q.has('wx_cloud'))weather.cloud=Math.min(1,Math.max(0,+q.get('wx_cloud')||0));
+  if(q.has('wx_night'))weather.night=Math.min(1,Math.max(0,+q.get('wx_night')||0));
 }
 const WX=G.wx=new THREE.Group(); scene.add(WX); // in metres, like the camera
 // rain: short streaks falling in a box around the house and garden
@@ -2501,26 +2512,44 @@ for(let i=0;i<10;i++){
   cl.position.set(4+Math.cos(a)*d,4+Math.random()*5,7+Math.sin(a)*d);
   cl.userData={mat,rank:(i*7%10)/10+Math.random()*.08,angle:a,dist:d,speed:(.006+Math.random()*.008)};CLOUDS.push(cl);WX.add(cl);
 }
+// stars: points on a dome far round the house, a fixed pixel size whatever the zoom
+const starGeo=new THREE.BufferGeometry(),STARS=500,starPos=new Float32Array(STARS*3);
+for(let i=0;i<STARS;i++){const a=Math.random()*Math.PI*2,el=Math.asin(.08+Math.random()*.92),R=150;
+  starPos.set([4+Math.cos(a)*Math.cos(el)*R,Math.sin(el)*R,7+Math.sin(a)*Math.cos(el)*R],i*3);}
+starGeo.setAttribute('position',new THREE.BufferAttribute(starPos,3));
+const stars=new THREE.Points(starGeo,new THREE.PointsMaterial({color:0xdfe7ff,size:1.6,sizeAttenuation:false,transparent:true,opacity:0,depthWrite:false}));
+stars.frustumCulled=false; scene.add(stars);
 // passing clouds: in a partly cloudy sky the sun now and then goes behind one, dimming the light for a few seconds
 // (three r128 can't soften real shadows, and the dashboard mostly looks down on the house, where little sky shows)
 let wxClock=0;
 let bgRef=scene.background,sceneBase=bgRef.clone(); // the theme's colour (readTheme swaps in a new one)
 const SUN0=sun.intensity,SKY0=sky.intensity,grey=new THREE.Color(0x8d969e),white=new THREE.Color(0xffffff);
+// night: moonlight from the sun's side, a blue sky light, a deep blue background (greyer under cloud)
+const SUNC=sun.color.clone(),SKYC=sky.color.clone(),GROUNDC=sky.groundColor.clone();
+const MOONC=new THREE.Color(0xa9bde0),NSKYC=new THREE.Color(0x6f84b0),NGROUNDC=new THREE.Color(0x3a4050);
+const MOON0=.2,NSKY0=.5,NIGHT_BG=new THREE.Color(0x0e1626),NIGHT_CLOUD_BG=new THREE.Color(0x272c35),nightGrey=new THREE.Color(0x3c434e);
+const nightBg=new THREE.Color();
 function stepWeather(dt){
   WX.visible=view==='out';
   // ease towards the sensors' state, so a change fades in over a few seconds
   const k=Math.min(1,dt*.6);
   weather.shown.rain+=(weather.rain-weather.shown.rain)*k; weather.shown.cloud+=(weather.cloud-weather.shown.cloud)*k;
-  const r=weather.shown.rain,c=weather.shown.cloud;
+  // dusk and dawn take longer, ~10 s
+  weather.shown.night+=(weather.night-weather.shown.night)*Math.min(1,dt*.3);
+  const r=weather.shown.rain,c=weather.shown.cloud,nt=weather.shown.night;
   if(!noMotion.matches)wxClock+=dt;
   // two slow waves; their peaks are the clouds crossing the sun, more often and deeper the cloudier it is (not overcast)
   const crossing=Math.max(0,Math.sin(wxClock*.21)*Math.sin(wxClock*.077+1)-(1-c)*.6)/(.4+c*.6);
   const behind=c<.75?Math.min(1,crossing*1.6)*c:0;
-  sun.intensity=SUN0*(1-.65*c)*(1-.55*behind); sky.intensity=SKY0*(1-.25*c);
+  const day=1-nt;
+  sun.intensity=SUN0*(1-.65*c)*(1-.55*behind)*day+MOON0*(1-.8*c)*nt; sun.color.copy(SUNC).lerp(MOONC,nt);
+  sky.intensity=SKY0*(1-.25*c)*day+NSKY0*(1-.2*c)*nt; sky.color.copy(SKYC).lerp(NSKYC,nt); sky.groundColor.copy(GROUNDC).lerp(NGROUNDC,nt);
   if(scene.background!==bgRef){bgRef=scene.background;sceneBase=bgRef.clone();}
-  scene.background.copy(sceneBase).lerp(grey,.45*c);
+  nightBg.copy(NIGHT_BG).lerp(NIGHT_CLOUD_BG,c);
+  scene.background.copy(sceneBase).lerp(grey,.45*c).lerp(nightBg,nt);
+  stars.visible=view==='out'&&nt>.01; stars.material.opacity=.9*nt*Math.max(0,1-c*1.3);
   for(const cl of CLOUDS){const u=cl.userData,on=Math.min(1,Math.max(0,(c-u.rank*.85)*4));
-    u.mat.opacity=.85*on; u.mat.color.copy(white).lerp(grey,Math.min(1,r*1.5+c*.35)); cl.visible=on>0;
+    u.mat.opacity=.85*on; u.mat.color.copy(white).lerp(grey,Math.min(1,r*1.5+c*.35)).lerp(nightGrey,nt*.85); cl.visible=on>0;
     if(!noMotion.matches){u.angle+=u.speed*dt*(1+c); cl.position.x=4+Math.cos(u.angle)*u.dist; cl.position.z=7+Math.sin(u.angle)*u.dist;}}
   const n=Math.round(DROPS*r); rainGeo.setDrawRange(0,n*2); rainLines.visible=n>0;
   if(n>0){
