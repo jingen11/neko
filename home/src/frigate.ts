@@ -113,3 +113,27 @@ export async function snapshotFor(cam: string, at: number, waitMs = 4000): Promi
   }
   return fresh();
 }
+
+/**
+ * What a camera sees right now, as a JPEG. From go2rtc (GO2RTC_URL) at the camera's full resolution (1920x1080 for the
+ * DVR's main streams, which Frigate restreams under the camera's own name), else from Frigate's API (FRIGATE_URL)
+ * at the detect stream's size (704x576). Unlike the person snapshots above it needs no detection: any camera, any time.
+ * Full resolution matters to the laundry check: at 704x576 the model missed a towel at night that it saw every time in HD.
+ */
+export async function snapshotNow(cam: string): Promise<Buffer> {
+  let hdError: string | null = null;
+  if (config.go2rtcUrl) {
+    try {
+      const res = await fetch(`${config.go2rtcUrl}/api/frame.jpeg?src=${encodeURIComponent(cam)}`, { signal: AbortSignal.timeout(10_000) });
+      const jpeg = Buffer.from(await res.arrayBuffer());
+      if (res.ok && jpeg.length > 1000) return jpeg;
+      hdError = `go2rtc ${res.status}`;
+    } catch (err) {
+      hdError = `go2rtc: ${(err as Error).message}`;
+    }
+  }
+  if (!config.frigateUrl) throw new Error(hdError ?? "neither GO2RTC_URL nor FRIGATE_URL is set");
+  const res = await fetch(`${config.frigateUrl}/api/${encodeURIComponent(cam)}/latest.jpg?quality=90`, { signal: AbortSignal.timeout(10_000) });
+  if (!res.ok) throw new Error(`frigate ${cam}: ${res.status} ${res.statusText}${hdError ? ` (and ${hdError})` : ""}`);
+  return Buffer.from(await res.arrayBuffer());
+}

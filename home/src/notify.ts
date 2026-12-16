@@ -57,6 +57,26 @@ export async function notifyText(title: string, message: string, opts: { priorit
   return res.ok;
 }
 
+/** A notification with a JPEG attached (ntfy takes one attachment a message). Resolves false when NTFY_URL isn't set or ntfy refuses it. */
+export async function notifyImage(title: string, message: string, jpeg: Buffer, filename: string, opts: { priority?: number; tags?: string } = {}): Promise<boolean> {
+  if (!config.ntfyUrl) return false;
+  const b64 = (t: string) => `=?UTF-8?B?${Buffer.from(t).toString("base64")}?=`;
+  const res = await fetch(config.ntfyUrl, {
+    method: "POST",
+    headers: {
+      Title: b64(title),
+      Message: b64(message),
+      Filename: filename,
+      Priority: String(opts.priority ?? 3),
+      ...(opts.tags ? { Tags: opts.tags } : {}),
+      Click: config.dashboardUrl,
+    },
+    body: new Uint8Array(jpeg),
+    signal: AbortSignal.timeout(10_000),
+  });
+  return res.ok;
+}
+
 export function notifyAlarm(n: AlarmNotice) {
   if (!config.ntfyUrl) return;
   const { title, tags, priority } = describe(n);

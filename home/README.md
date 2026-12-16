@@ -177,6 +177,14 @@ curl 'localhost:8090/api/solar/history?hours=24'    # power, averaged to at most
 curl 'localhost:8090/api/solar/days?days=30'        # kWh per day
 ```
 
+## Laundry in the rain
+
+`src/laundry.ts`: when a rain sensor (`rain_sensor`) goes from dry to wet, the app takes a snapshot from each camera in `LAUNDRY_CAMERAS` (default `back_door_cam,side_corridor,back_corridor`) and asks a vision model whether laundry is hanging there. For each camera where it is, a push notification goes out with that snapshot attached. If the check can't finish (a camera doesn't answer, or the model is down), a plain "check the laundry" notification goes out instead, so you can look yourself. Only dry → wet counts, never a value replayed on reconnect, and there's at most one check an hour from rain.
+
+- **Snapshots on demand** come at full resolution (1920x1080) from go2rtc inside Frigate, `GO2RTC_URL=http://127.0.0.1:1984`. If that fails, they come from Frigate's own API, `FRIGATE_URL=http://127.0.0.1:5000`, at the detect stream's 704x576. Neither port has a login, so `~/frigate/docker-compose.yml` publishes both on `127.0.0.1` only. Full resolution matters: at 704x576 the model missed a towel on the back door rack at night, and in HD it saw it every time. `GET /api/cameras/:cam/snapshot` gives what any camera sees right now.
+- **The model** is llama.cpp on the UM890, `VISION_URL=http://192.168.0.100:8080` (OpenAI-style `/v1/chat/completions` with the frames as base64 `image_url` parts, thinking off, a JSON schema answer: what each camera shows, then yes or no). Three HD frames take about 20 s. It needs the model's vision projector (`--mmproj`); `curl $VISION_URL/props` shows `"modalities": {"vision": true}` when it's loaded. Without it the check fails and you get the "check the laundry" notification.
+- **Test it** without waiting for rain: `curl -X POST localhost:8090/api/laundry/check` runs one and returns what each camera showed, without notifying; `-H 'content-type: application/json' -d '{"notify": true}'` sends the notifications too. `GET /api/laundry` is the last result. Each check is logged (`laundry check ...`).
+
 ## ねこ's house tools (MCP)
 
 `POST /mcp` is an MCP server (Streamable HTTP, stateless) so ねこ can work the lights and fans by voice, through the Hermes `neko` profile. It lives here, not in `server/`, because neko-home already holds the MQTT connection and knows what each switch drives.
@@ -237,5 +245,8 @@ Live updates are server-sent events on `/api/events`; `flush_interval -1` sends 
 | `GET /api/solar` | the inverter now: `power`, `inputPower` (W), `dailyYield`, `totalYield` (kWh), `status`, `statusText`, `producing`, `strings`, `available`; `{"configured": false}` without `SOLAR_HOST` |
 | `GET /api/solar/history?hours=` | solar power over the last `hours` (default 24), at most ~720 points |
 | `GET /api/solar/days?days=` | kWh per day over the last `days` (default 30), today so far included |
+| `GET /api/cameras/:cam/snapshot` | JPEG of what a Frigate camera sees now (`FRIGATE_URL`); `404` for a name that isn't a camera, `502` if Frigate doesn't answer |
+| `GET /api/laundry` | the last laundry check: `at`, `reason` (`rain` / `manual`), `ms`, `cameras` (`camera`, `label`, `laundry`, `what`), `error` |
+| `POST /api/laundry/check` | run a laundry check now and return it; `{"notify": true}` to send its notifications |
 | `POST /mcp` | MCP server for ねこ's house tools (see above) |
 | `GET /health` | `{"status":"ok","mqtt":true}` |
