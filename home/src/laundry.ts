@@ -14,7 +14,7 @@ import { notifyImage, notifyText } from "./notify.ts";
  */
 
 const COOLDOWN = 60 * 60_000;
-const MODEL_TIMEOUT = 180_000; // three full-resolution frames take ~20 s on the UM890
+const MODEL_TIMEOUT = 180_000; // three full-resolution frames take 35-50 s on the UM890
 
 export interface CameraVerdict {
   camera: string;
