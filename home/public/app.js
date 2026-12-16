@@ -477,25 +477,20 @@ const ROOF_SURF=[];
   branch(G.proof,D1,D2,3.5,M.roofEdge);
   branch(G.proof,D4,D1,3.5,M.roofEdge);
 
-  // Rear side pavement roof: starts OUTSIDE the corridor so it does not overlap it.
-  const S1=[714,234,660], S2=[894,210,660], S3=[894,210,1434], S4=[714,234,1434];
-  roofQuad(G.proof,S1,S2,S3,S4,8,roofMaterial);
-  [[S1,S2],[S2,S3],[S3,S4],[S4,S1]].forEach(([p,q])=>branch(G.proof,p,q,4,M.roofEdge));
+  // The rear side (east) and back-yard (south) roofs are two trapezoids meeting at a hip along the corner's diagonal,
+  // from the inner corner (714,1434) to the outer one (894,1542): both slope down outwards to the same 2.10 m eave,
+  // so their planes meet exactly on that line. The east one starts OUTSIDE the corridor so it doesn't overlap it.
+  const IN=[714,234,1434], OUT=[894,210,1542];
+  const S1=[714,234,660], S2=[894,210,660];   // east roof's north end (the corridor link meets S1..S2's plane)
+  const B1=[6,234,1434], B4=[6,210,1542];     // south roof's west end, at the party wall
+  roofQuad(G.proof,S1,S2,OUT,IN,8,roofMaterial); // east trapezoid
+  roofQuad(G.proof,B1,IN,OUT,B4,8,roofMaterial); // south trapezoid
+  [[S1,S2],[S2,OUT],[IN,S1],[B1,IN],[OUT,B4],[B4,B1]].forEach(([p,q])=>branch(G.proof,p,q,4,M.roofEdge));
+  branch(G.proof,[IN[0],IN[1]+1,IN[2]],[OUT[0],OUT[1]+1,OUT[2]],4.5,M.roofEdge); // the hip
 
-  // Main back-yard roof strip.
-  const B1=[6,234,1434], B2=[714,234,1434], B3=[714,214,1542], B4=[6,214,1542];
-  roofQuad(G.proof,B1,B2,B3,B4,8,roofMaterial);
-  [[B1,B2],[B2,B3],[B3,B4],[B4,B1]].forEach(([p,q])=>branch(G.proof,p,q,4,M.roofEdge));
-
-  // Back-right corner piece ties the rear side roof into the back-yard roof cleanly.
-  const C1=[714,234,1434], C2=[894,210,1434], C3=[894,190,1542], C4=[714,214,1542];
-  roofQuad(G.proof,C1,C2,C3,C4,8,roofMaterial);
-  [[C1,C2],[C2,C3],[C3,C4],[C4,C1]].forEach(([p,q])=>branch(G.proof,p,q,4,M.roofEdge));
-
-  // Supports only on the outer boundary edges of the added roofs.
+  // Supports only on the outer boundary edges, each up to the roof's underside.
   for(const z of [790,1240])box(G.proof,878,892,0,198,z-12,z+12,M.wall);
-  for(const x of [54,250,446,642])box(G.proof,x-12,x+12,0,210,1522,1536,M.wall);
-  box(G.proof,838-12,838+12,0,188,1522,1536,M.wall);
+  for(const x of [54,250,446,642,838])box(G.proof,x-12,x+12,0,204,1522,1536,M.wall);
 })();
 
 /* ---------- site ---------- */
