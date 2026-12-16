@@ -1250,6 +1250,40 @@ function climChart(id,key,label,unit,color,items,from,to,outage=false){
       <g class="clim-hover" hidden><line y1="${CT}" y2="${CH-CB}" stroke="var(--muted)" stroke-width="1" stroke-dasharray="2 3"/><circle r="4" fill="${color}" stroke="#fff" stroke-width="2"/></g>
     </svg><div class="clim-tip mono" hidden></div></div></div>`;
 }
+/** several lines on one axis, e.g. the solar strings: series [{key,name,color,detail(r)}]. Its hover shows every line. */
+const MULTI=new Map();
+function multiChart(id,label,unit,series,items,from,to){
+  const mid=`${id}:${label}`; MULTI.set(mid,series);
+  const valsOf=x=>items.map(r=>r[x.key]).filter(v=>typeof v==='number');
+  const rng=x=>{const v=valsOf(x);return v.length?[Math.min(...v),Math.max(...v)]:null;};
+  const legend=`<span class="clim-legend">${series.map(x=>{const r=x.own&&rng(x);
+    return `<span><i style="background:${x.color}"></i>${esc(x.name)}${r?` <span class="mono">${fmt1(r[0])}–${fmt1(r[1])} ${esc(x.own)}</span>`:''}</span>`;}).join('')}</span>`;
+  const head=`<div class="clim-head"><span class="label">${label}</span>${legend}`;
+  const axis=series.filter(x=>!x.own),vals=axis.flatMap(valsOf);
+  if(!vals.length)return `<div class="clim">${head}</div><p class="note">No readings yet. One is saved each minute.</p></div>`;
+  const lo=Math.min(...vals),hi=Math.max(...vals),pad=Math.max(.5,(hi-lo)*.1);
+  const ticks=climTicks(lo>=0?Math.max(0,lo-pad):lo-pad,hi+pad);
+  // each series' [y0,y1]: the axis for the plain ones, its own padded range for an `own` one
+  series.forEach(x=>{const r=x.own&&rng(x);x.y=r?[r[0]-Math.max(.5,(r[1]-r[0])*.1),r[1]+Math.max(.5,(r[1]-r[0])*.1)]:[ticks[0],ticks.at(-1)];});
+  const X=t=>CL+(t-from)/(to-from)*(CW-CL-CR), Ys=(x,v)=>CT+(1-(v-x.y[0])/(x.y[1]-x.y[0]))*(CH-CT-CB), Y=v=>Ys(axis[0],v);
+  const gap=(to-from)/720*3+60_000*2;
+  const fmtT=t=>{const dt=new Date(t);return clim.hours<=24?dt.toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'}):dt.toLocaleDateString(undefined,{day:'numeric',month:'short'});};
+  const lines=series.map(x=>{
+    const pts=items.filter(r=>typeof r[x.key]==='number'); if(!pts.length)return '';
+    let d='',prev=null; for(const r of pts){d+=`${prev&&r.at-prev.at<=gap?'L':'M'}${X(r.at).toFixed(1)},${Ys(x,r[x.key]).toFixed(1)}`;prev=r;}
+    const last=pts.at(-1);
+    return `<path d="${d}" fill="none" stroke="${x.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+      <circle cx="${X(last.at).toFixed(1)}" cy="${Ys(x,last[x.key]).toFixed(1)}" r="4" fill="${x.color}" stroke="#fff" stroke-width="2"/>`;}).join('');
+  const now=series.map(x=>{const l=items.filter(r=>typeof r[x.key]==='number').at(-1);return l?`${x.name} ${fmt1(l[x.key])} ${x.own||unit}`:null;}).filter(Boolean).join(', ');
+  return `<div class="clim">${head}</div>
+    <div class="clim-plot" data-clim="${esc(id)}" data-multi="${esc(mid)}" data-unit="${esc(unit)}" data-from="${from}" data-to="${to}">
+    <svg viewBox="0 0 ${CW} ${CH}" role="img" aria-label="${esc(label)} over the last ${CLIM_RANGES[clim.hours]}: now ${esc(now)}">
+      ${ticks.map(v=>`<line class="clim-grid" x1="${CL}" x2="${CW-CR}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}"/><text class="clim-ax" x="${CL-6}" y="${(Y(v)+3.5).toFixed(1)}" text-anchor="end">${fmtAx(v)}</text>`).join('')}
+      ${[from,(from+to)/2,to].map((t,i)=>`<text class="clim-ax" x="${X(t).toFixed(1)}" y="${CH-4}" text-anchor="${['start','middle','end'][i]}">${fmtT(t)}</text>`).join('')}
+      ${lines}
+      <g class="clim-hover" hidden><line y1="${CT}" y2="${CH-CB}" stroke="var(--muted)" stroke-width="1" stroke-dasharray="2 3"/>${series.map(x=>`<circle r="4" fill="${x.color}" stroke="#fff" stroke-width="2"/>`).join('')}</g>
+    </svg><div class="clim-tip mono" hidden></div></div></div>`;
+}
 /** one decimal for temperature and humidity; whole numbers from 100 up (CO2 ppm, lux) */
 const fmt1=v=>Math.abs(v)>=100?String(Math.round(v)):(Math.round(v*10)/10).toFixed(1);
 /** axis labels: like fmt1, but 0 plain (next to 500, 1000) and 10000 and up as 10k so they fit the margin */
@@ -1306,7 +1340,8 @@ async function loadSolar(){
       fetch(`api/solar/history?hours=${hours}`).then(r=>r.ok?r.json():null),
       fetch('api/solar/days?days=30').then(r=>r.ok?r.json():null)]);
     if(now)sol.now=now;
-    if(hist)clim.data.set(SOLAR_ID,{hours,items:hist.items});
+    if(hist)clim.data.set(SOLAR_ID,{hours,items:hist.items.map(r=>{
+      const o={...r};(r.strings||[]).forEach((x,i)=>{o[`pv${i+1}`]=x.power;o[`pv${i+1}V`]=x.voltage;o[`pv${i+1}A`]=x.current;});return o;})});
     if(days)sol.days=days.items;
   }catch{} finally{sol.loading=false;}
   if(page==='solar')renderPanel();
@@ -1343,7 +1378,7 @@ function solarHtml(){
   if(!clim.data.get(SOLAR_ID)||clim.data.get(SOLAR_ID).hours!==clim.hours)setTimeout(loadSolar);
   const items=clim.data.get(SOLAR_ID)?.hours===clim.hours?clim.data.get(SOLAR_ID).items:[];
   const to=Date.now(),from=to-clim.hours*3_600_000;
-  const strings=(s.strings||[]).map((p,i)=>`<div class="stat"><span class="label">PV${i+1}</span><strong>${typeof p.voltage==='number'?`${Math.round(p.voltage)} V`:'—'}</strong><span class="note mono">${typeof p.current==='number'?`${p.current.toFixed(2)} A`:''}</span></div>`).join('');
+  const strings=(s.strings||[]).map((p,i)=>`<div class="stat"><span class="label">PV${i+1}</span><strong>${typeof p.voltage==='number'?`${Math.round(p.voltage)} V`:'—'}</strong><span class="note mono">${typeof p.current==='number'?`${p.current.toFixed(2)} A`:''}${typeof p.current==='number'&&typeof p.voltage==='number'?` · ${fmtW(p.voltage*p.current)}`:''}</span></div>`).join('');
   return `${head}
     <article class="panel-card${s.producing?' on':' off'}">
       <div class="card-head"><div><span class="label">${esc(s.statusText||'Inverter')}</span><strong class="big">${s.available?fmtW(s.power):'Offline'}</strong>
@@ -1351,13 +1386,24 @@ function solarHtml(){
       <div class="stats">
         <div class="stat"><span class="label">Today</span><strong>${fmtKwh(s.dailyYield)}</strong></div>
         <div class="stat"><span class="label">Total</span><strong>${fmtKwh(s.totalYield)}</strong></div>
-        <div class="stat"><span class="label">Panels</span><strong>${fmtW(s.inputPower)}</strong></div>
+        <div class="stat"><span class="label">Panels</span><strong>${fmtW(s.inputPower)}</strong>${s.producing&&typeof s.efficiency==='number'?`<span class="note mono">${s.efficiency.toFixed(1)}% to AC</span>`:''}</div>
       </div>
       ${strings?`<div class="stats">${strings}<div class="stat"><span class="label">Inside</span><strong>${typeof s.temperature==='number'&&s.producing?`${fmt1(s.temperature)} °C`:'—'}</strong></div></div>`:''}
     </article>
     <div class="tabs clim-tabs" role="group" aria-label="Time range">${Object.entries(CLIM_RANGES).map(([k,n])=>`<button data-crange="${k}" aria-pressed="${Number(k)===clim.hours}">${n}</button>`).join('')}</div>
     <article class="panel-card">
-      ${climChart(SOLAR_ID,'power','Power','W','var(--solar)',items,from,to)}
+      ${multiChart(SOLAR_ID,'Output','W',[
+        {key:'power',name:'AC output',color:'var(--solar)'},
+        {key:'efficiency',name:'Efficiency',color:'var(--pv1)',own:'%'},
+        {key:'temperature',name:'Inside',color:'var(--sol-temp)',own:'°C'}],items,from,to)}
+      <p class="note">The axis is AC output in W, what the inverter sends to the house and grid. Efficiency (AC output ÷ panel power, while the panels give at least 100 W) and the temperature inside (while it produces) are each stretched to the chart's height: their ranges are in the legend, their values in the hover.</p>
+    </article>
+    <article class="panel-card">
+      ${multiChart(SOLAR_ID,'Strings','W',(s.strings||[]).map((_,i)=>({key:`pv${i+1}`,name:`PV${i+1}`,color:`var(--pv${i+1},var(--muted))`,
+        detail:r=>typeof r[`pv${i+1}V`]==='number'?` ${Math.round(r[`pv${i+1}V`])} V ${r[`pv${i+1}A`].toFixed(2)} A`:''})),items,from,to)}
+      <p class="note">Each string's power is its voltage × current; together they make the panel power.</p>
+    </article>
+    <article class="panel-card">
       ${solarDaysChart(sol.days)}
       <p class="note">Production only: without a power meter the inverter can't tell what the house uses or what goes to the grid.</p>
     </article>`;
@@ -1373,6 +1419,7 @@ function climHover(ev){
   panel.querySelectorAll('.clim-plot').forEach(o=>{if(o!==p){o.querySelector('.clim-hover').hidden=true;o.querySelector('.clim-tip').hidden=true;}});
   if(!p)return;
   const {clim:id,key,unit}=p.dataset,from=+p.dataset.from,to=+p.dataset.to,y0=+p.dataset.y0,y1=+p.dataset.y1;
+  if(p.dataset.multi){multiHover(p,ev,id,unit,from,to);return;}
   const pts=(clim.data.get(id)?.items||[]).filter(r=>typeof r[key]==='number'); if(!pts.length)return;
   const svg=p.querySelector('svg'),box=svg.getBoundingClientRect(),vx=(ev.clientX-box.left)/box.width*CW;
   const t=from+(vx-CL)/(CW-CL-CR)*(to-from);
@@ -1385,6 +1432,23 @@ function climHover(ev){
   const wet=p.dataset.outage?null:rainAt(best.at),cut=p.dataset.outage&&typeof best.on_battery==='number'?best.on_battery>0:null;
   tip.hidden=false; tip.innerHTML=`<b>${fmt1(best[key])} ${esc(unit)}</b> ${esc(when)}${wet===null?'':wet?' · raining':' · dry'}${cut===null?'':cut?' · on battery':' · on mains'}`;
   const px=x/CW*box.width; tip.style.left=`${Math.min(Math.max(px,60),box.width-60)}px`;
+}
+function multiHover(p,ev,id,unit,from,to){
+  const series=MULTI.get(p.dataset.multi)||[];
+  const pts=(clim.data.get(id)?.items||[]).filter(r=>series.some(x=>typeof r[x.key]==='number')); if(!pts.length)return;
+  const svg=p.querySelector('svg'),box=svg.getBoundingClientRect(),vx=(ev.clientX-box.left)/box.width*CW;
+  const t=from+(vx-CL)/(CW-CL-CR)*(to-from);
+  let best=pts[0];for(const r of pts)if(Math.abs(r.at-t)<Math.abs(best.at-t))best=r;
+  const x=CL+(best.at-from)/(to-from)*(CW-CL-CR);
+  const g=p.querySelector('.clim-hover'),tip=p.querySelector('.clim-tip');
+  g.hidden=false; g.querySelector('line').setAttribute('x1',x);g.querySelector('line').setAttribute('x2',x);
+  g.querySelectorAll('circle').forEach((c,i)=>{const v=best[series[i]?.key];
+    if(typeof v!=='number'){c.style.display='none';return;}
+    const [y0,y1]=series[i].y;c.style.display='';c.setAttribute('cx',x);c.setAttribute('cy',CT+(1-(v-y0)/(y1-y0))*(CH-CT-CB));});
+  const when=new Date(best.at).toLocaleString(undefined,{weekday:'short',hour:'2-digit',minute:'2-digit'});
+  tip.hidden=false; tip.innerHTML=`${esc(when)}`+series.filter(x=>typeof best[x.key]==='number')
+    .map(x=>`<br><i class="tip-key" style="background:${x.color}"></i><b>${esc(x.name)} ${fmt1(best[x.key])} ${esc(x.own||unit)}</b>${esc(x.detail?x.detail(best):'')}`).join('');
+  const px=x/CW*box.width; tip.style.left=`${Math.min(Math.max(px,90),box.width-90)}px`;
 }
 panel.addEventListener('pointermove',climHover);
 panel.addEventListener('pointerleave',()=>panel.querySelectorAll('.clim-hover,.clim-tip').forEach(e=>e.hidden=true));
