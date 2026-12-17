@@ -5,8 +5,10 @@
 #   living-room/sensor/illuminance/state (auto brightness),
 #   presence-gf/binary_sensor/occupied/state (screensaver after 10 min empty).
 #
-# Wiring (right edge):
-#   MAX3232 VCC 3V3(OUT) · GND GND · TXD GP19 (C6 RX) · RXD GP18 (C6 TX)   (no response? swap tx_pin/rx_pin)
+# Wiring: the board's dedicated serial pads, TX and RX, top right next to USB-C (UART0; the log goes over USB):
+#   MAX3232 VCC 3V3(OUT) · GND GND · C6 TX pad (GPIO16) -> MAX3232 TTL input · C6 RX pad (GPIO17) <- MAX3232 TTL output
+#   Which header pin is which: test with a USB-serial adapter first; this module's TXD/RXD labels are ambiguous.
+#   GP18/GP19 gave no signal at all with the UART routed to them, so don't move it back there.
 #   MAX3232 DB9 -> gender changer (straight, M-M) -> HDL65011 DB9; 12 V adapter -> HDL65011 DC jack
 # Never power the MAX3232 from 5 V: its TTL pins then output 5 V into the C6.
 substitutions:
@@ -36,7 +38,7 @@ esp32:
   framework:
     type: esp-idf        # the C6 needs esp-idf, not Arduino
 
-logger:                  # USB (JTAG serial) by default, so UART1 on GP18/GP19 is free for the display
+logger:                  # USB (JTAG serial) by default, so the TX/RX pads (UART0) are free for the display
 ota:
   - platform: esphome
     password: !secret ota_pw
@@ -79,8 +81,8 @@ mqtt:
 
 uart:
   id: dwin_uart
-  tx_pin: GPIO18
-  rx_pin: GPIO19
+  tx_pin: GPIO16
+  rx_pin: GPIO17
   baud_rate: 115200
 
 globals:
