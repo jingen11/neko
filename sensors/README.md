@@ -129,7 +129,7 @@ Leave it out of the alarm (neko-home, **Settings → Sensors**): going offline w
 
 An ESP32-C6-Zero-B driving a DWIN 8.8" 1920×480 smart display (DMG19480C088_03W). The display stores the UI itself (pages, fonts, cat frames, screensaver images, loaded from its SD card); the board only writes values to it over serial, with the frame helpers in `dwin.h`. Its Mosquitto user is `clock`; its topics use `pixel-clock/`.
 
-Wiring: MAX3232 RS232↔TTL module at 3V3(OUT) (never 5 V: its TTL pins would put 5 V into the C6), TXD → GP19, RXD → GP18. Its DB9 goes through a straight male-male gender changer to the display's HDL65011 cable; a 12 V 1 A adapter powers the display. If the display doesn't answer, swap `tx_pin`/`rx_pin`.
+Wiring: MAX3232 RS232↔TTL module at 3V3(OUT) (never 5 V: its TTL pins would put 5 V into the C6), on the board's dedicated serial pads: **TX pad (GPIO16) → the module's TTL input, RX pad (GPIO17) ← its TTL output**. The logger goes over USB, so those pads are free. The module's TXD/RXD labels are ambiguous: find out which header pin is which with a USB-serial adapter first (`dwin-test.py`, or bridge DB9 pins 2 and 3 for a loopback). A UART routed to GP18/GP19 put no signal on those pads at all, so keep it on TX/RX. Its DB9 goes through a straight male-male gender changer to the display's HDL65011 cable; a 12 V 1 A adapter powers the display. A working link gets `5A A5 03 82 4F 4B` ("OK") back from the display for every write.
 
 | Reads | For |
 |---|---|
