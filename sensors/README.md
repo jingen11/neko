@@ -146,7 +146,18 @@ Wiring: MAX3232 RS232↔TTL module at 3V3(OUT) (never 5 V: its TTL pins would pu
 
 Screensaver and Auto brightness are `entity_category: config`, so neko-home lists them as the clock's settings, not as appliances. Keep the display from shining on the living-room BH1750, or the brightness creeps up on itself.
 
-The DGUS project must use the addresses at the top of `dwin.h`. Still to verify on the real display: the colour offset in the text widget's SP block (fades depend on it) and the brightness register's layout.
+The DGUS project (DGUS V7.651, Windows only) must use the addresses at the top of `dwin.h`. Checked against DWIN's *T5L DGUS II Application Development Guide* V2.9 and on the display: the text widget's colour is at SP offset 3 (the fades), and the brightness register 0x0082 takes two bytes, on and standby.
+
+| Page | Picture | Widgets |
+|---|---|---|
+| 0 | black, 1920×480 | Text Display VP `0x5000`, SP `0x6000`, box (120,176)–(640,304); Data Variables VP `0x5010` (1 decimal) and `0x5011` |
+| 1–10 | the screensaver pictures (1920×480) | Text Display VP `0x5020` (the corner clock), box (1700,390)–(1880,454), right-aligned |
+
+- **Text widgets use GBK encoding** with the built-in font 0: in 8-bit mode font 0 draws garbage. In GBK, ASCII characters are half the X dots wide, so X/Y dots 128/128 gives 64×128 characters. Font 0 has no `°`, so the temperature's degree sign doesn't show yet.
+- **Screensaver pages are 1–10, straight after page 0** (`PAGE_SS_FIRST` in `dwin.h`), so the picture bundle has no gap in its numbers.
+- **The project's size** is `SCREENDSIZE=1920X480` in `DWprj.hmi`. DGUS rewrites that file on save, so change it there only with DGUS closed.
+- **The ICL generator** writes `Root.icl` (sometimes in `DWIN_SET\Out`). Copy it to `DWIN_SET\32.ICL`, with every page picture in order: 0, then 1–10.
+- **The SD card:** FAT32 with 4 KB clusters, 16 GB or smaller. `DWIN_SET` gets `13TouchFile.bin`, `14ShowFile.bin`, `22_Config.bin` and `32.ICL`, but **not `T5LCFG.CFG`**: the display keeps its own working config, and a wrong one can leave the screen dark. To update: power off, insert the card, power on and wait, then power off, remove the card and power on.
 
 ## Setup
 
