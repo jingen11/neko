@@ -31,8 +31,8 @@ static const uint16_t REG_PAGE = 0x0084;
 
 // Pages
 static const uint16_t PAGE_MAIN = 0;
-static const uint16_t PAGE_SS_FIRST = 10;
-static const uint16_t PAGE_SS_COUNT = 10;  // pages 10..19
+static const uint16_t PAGE_SS_FIRST = 1;   // straight after page 0, so 32.ICL has no gap in its picture numbers
+static const uint16_t PAGE_SS_COUNT = 10;  // pages 1..10: the Japan screensaver pictures
 
 // Cat moods (icon index at VP_CAT_MOOD)
 static const uint16_t CAT_IDLE = 0, CAT_SLEEPING = 1, CAT_UMBRELLA = 2, CAT_HOT = 3, CAT_HAPPY = 4;
