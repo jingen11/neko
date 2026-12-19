@@ -12,21 +12,34 @@ using esphome::uart::UARTComponent;
 
 // ---------- Address map (must match the DGUS project) ----------
 // VP = value addresses (what widgets show)
-static const uint16_t VP_MAIN_TEXT = 0x5000;  // text widget, 16 bytes: rotating time / temperature / humidity
-static const uint16_t VP_TEMP_X10 = 0x5010;   // data variable, 1 decimal (28.5 -> 285)
-static const uint16_t VP_HUMIDITY = 0x5011;   // data variable, integer %
-static const uint16_t VP_RAIN_ICON = 0x5013;  // variable/animation icon: 0 dry, 1 raining
-static const uint16_t VP_CAT_MOOD = 0x5014;   // variable/animation icon: see CAT_* below
+static const uint16_t VP_MAIN_TEXT = 0x5000;  // text widget, 16 bytes: the time as text (replaced by the big digits below)
+// The big time, "午後09時07分", 12-hour the Japanese way (午前0時-午前11時, 午後0時-午後11時): four one-digit Artistic
+// Variables drawing PixelMplus digits (x24, 144 x 288 px) from icon library 52 (icons 0-9 = digits, 10 '-', 11 '.');
+// 時 and 分 are drawn into page 0's background picture.
+static const uint16_t VP_TIME_DIGITS = 0x5040;  // 4 words: hour tens, hour ones, minute tens, minute ones
+static const uint16_t VP_AMPM = 0x5046;         // Variable Icon: 0 午前 (icon 12), 1 午後 (icon 13)
+static const uint16_t VP_TEMP_X10 = 0x5010;   // data variable, 1 decimal (28.5 -> 285); optional, not on the page now
+static const uint16_t VP_HUMIDITY = 0x5011;   // data variable, integer %; optional, not on the page now
+static const uint16_t VP_RAIN_ICON = 0x5013;  // Variable Icon, the weather: 0 晴れ (icon 21), 1 雨 (icon 22), 2 曇り (icon 23)
+static const uint16_t VP_WEEKDAY = 0x5015;    // Variable Icon: 0-6 Sunday-Saturday (icons 14-20: X曜日 stacked + element)
+static const uint16_t VP_CAT_FRAME = 0x5014;  // Variable Icon, 256 x 256 at (1624, 16): 0-71 = icons 24-95, mood * 9 + frame
 static const uint16_t VP_SS_TIME = 0x5020;    // text widget on the screensaver pages, 16 bytes
+// The date column (left edge): the month and day numbers, ASCII at 48 x 96; 月 and 日 are in page 0's background picture
+static const uint16_t VP_MONTH_TEXT = 0x5070;    // 8 bytes: "12"
+static const uint16_t VP_DAYNUM_TEXT = 0x5074;   // 8 bytes: "18"
+// The weather row (under the cat): GB2312 text widgets at 60 px, Font0 = the ASCII library (30 x 60), Font1 = the mini font
+// (slot 15)
+static const uint16_t VP_WEATHER_TEXT = 0x5050;  // 8 bytes: 晴れ, 雨 or 曇り
+static const uint16_t VP_TEMP_TEXT = 0x5058;     // 16 bytes: "29.3℃"
+static const uint16_t VP_HUM_TEXT = 0x5060;      // 8 bytes: "80%"
 
 // SP = description pointer of the main text widget (set this SP in DGUS).
 static const uint16_t SP_MAIN = 0x6000;
-// Offset of the colour word inside a text widget's SP block.
-// VERIFY against the "Text display" chapter of the T5L DGUS II Application Development Guide: fades depend on it.
+// Offset of the colour word inside a text widget's SP block (DWIN T5L DGUS II guide, Text Display; RGB565).
 static const uint16_t SP_COLOR_OFFSET = 0x03;
 
 // System registers
-static const uint16_t REG_BRIGHTNESS = 0x0082;  // VERIFY the data layout for this model
+static const uint16_t REG_BRIGHTNESS = 0x0082;  // 2 bytes: on and standby brightness, 0x00-0x64
 static const uint16_t REG_PAGE = 0x0084;
 
 // Pages
@@ -34,15 +47,24 @@ static const uint16_t PAGE_MAIN = 0;
 static const uint16_t PAGE_SS_FIRST = 1;   // straight after page 0, so 32.ICL has no gap in its picture numbers
 static const uint16_t PAGE_SS_COUNT = 10;  // pages 1..10: the Japan screensaver pictures
 
-// Cat moods (icon index at VP_CAT_MOOD)
-static const uint16_t CAT_IDLE = 0, CAT_SLEEPING = 1, CAT_UMBRELLA = 2, CAT_HOT = 3, CAT_HAPPY = 4;
+// The cat: the virtual pet's 64 x 64 animations (web/public/pet/*.gif) x4, 9 frames each at 170 ms, in icon library 52
+// from icon 24 on, one mood after another. The C6 steps through the frames (pixel-clock.yaml, cat_frame).
+static const uint16_t CAT_IDLE = 0, CAT_SLEEPING = 1, CAT_RAIN = 2, CAT_HOT = 3, CAT_HAPPY = 4, CAT_SLEEPY = 5,
+                      CAT_YAWN = 6, CAT_EAT = 7;  // idle, sleep, sad, sick, happy, sleepy, yawn, eat
+static const uint16_t CAT_FRAMES = 9;
 
 // Colours (RGB565). BG must equal the solid colour behind the main text.
 static const uint16_t COLOR_FG = 0xFFFF;  // white
 static const uint16_t COLOR_BG = 0x0000;  // black
 
-// Text widgets use GBK: the degree sign is A1 E3. The font must include it.
-static const char *DEG = "\xA1\xE3";
+// The weather row's Japanese characters come from a mini font with only these, in codes A1A1-A1A8 that only this
+// clock uses (gen_dwin_fonts.py MINI; same order). Digits and % are plain ASCII from Font0.
+static const char *MINI_MONTH = "\xA1\xA1";             // 月
+static const char *MINI_DAY = "\xA1\xA2";               // 日
+static const char *MINI_CELSIUS = "\xA1\xA3";           // ℃
+static const char *MINI_FINE = "\xA1\xA4\xA1\xA5";      // 晴れ
+static const char *MINI_RAIN = "\xA1\xA6";              // 雨
+static const char *MINI_CLOUDY = "\xA1\xA7\xA1\xA8";    // 曇り
 
 // ---------- Low-level writes ----------
 inline void write_bytes(UARTComponent *u, uint16_t addr, const std::vector<uint8_t> &data) {
@@ -78,6 +100,19 @@ inline void set_brightness(UARTComponent *u, uint8_t pct) {
 
 inline void set_main_color(UARTComponent *u, uint16_t rgb565) { write_word(u, SP_MAIN + SP_COLOR_OFFSET, rgb565); }
 
+// All four digits in one frame, so the display never shows half an update ("21:09" -> "21:00" -> "21:10").
+inline void write_time_digits(UARTComponent *u, const esphome::ESPTime &now) {
+  if (!now.is_valid()) return;
+  int h = now.hour % 12;  // 0-11
+  std::vector<uint8_t> d;
+  for (int v : {h / 10, h % 10, now.minute / 10, now.minute % 10}) {
+    d.push_back(0);
+    d.push_back((uint8_t) v);
+  }
+  write_bytes(u, VP_TIME_DIGITS, d);
+  write_word(u, VP_AMPM, now.hour >= 12 ? 1 : 0);
+}
+
 // Backlight % for the room's light: 35 % at 5 lx or darker, 100 % from 500 lx, on a log scale in between
 // (the eye judges light by ratios: 5 -> 50 lx is as big a step as 50 -> 500).
 static const float LUX_DARK = 5, LUX_BRIGHT = 500;
@@ -104,30 +139,72 @@ inline uint16_t blend565(uint16_t a, uint16_t b, float t) {
 inline float ease(float t) { return 0.5f - 0.5f * cosf(t * 3.14159265f); }
 
 // ---------- Content ----------
-// slot 0 = time, 1 = temperature, 2 = humidity
-inline std::string main_text(int slot, const esphome::ESPTime &now, float temp, float hum) {
-  char buf[24];
-  switch (slot) {
-    case 0:
-      if (!now.is_valid()) return "--:--";
-      snprintf(buf, sizeof(buf), "%02d:%02d", now.hour, now.minute);
-      return buf;
-    case 1:
-      if (std::isnan(temp)) return std::string("--") + DEG;
-      snprintf(buf, sizeof(buf), "%.1f%s", temp, DEG);
-      return buf;
-    default:
-      if (std::isnan(hum)) return "--%";
-      snprintf(buf, sizeof(buf), "%.0f%%", hum);
-      return buf;
-  }
+// "21:07" (the big main text and the screensaver's corner clock)
+inline std::string time_text(const esphome::ESPTime &now) {
+  if (!now.is_valid()) return "--:--";
+  char buf[8];
+  snprintf(buf, sizeof(buf), "%02d:%02d", now.hour, now.minute);
+  return buf;
+}
+
+// The date column's numbers: "12", "5" (no leading zero; the widgets centre them)
+inline std::string month_text(const esphome::ESPTime &now) { return now.is_valid() ? std::to_string(now.month) : ""; }
+inline std::string daynum_text(const esphome::ESPTime &now) { return now.is_valid() ? std::to_string(now.day_of_month) : ""; }
+
+// 0-6, Sunday first, for VP_WEEKDAY
+inline uint16_t weekday_index(const esphome::ESPTime &now) {
+  return (now.is_valid() && now.day_of_week >= 1 && now.day_of_week <= 7) ? now.day_of_week - 1 : 0;
+}
+
+// The weather, the same rule as neko-home's 3D house (home/public/app.js, readWeather):
+//   daylight: the solar inverter Producing/Starting = day, Standby = night; inverter offline: the rain sensor's light
+//             cell's 20-minute average > 1500 = day; without that either, 07:00-19:00
+//   cloud:    in daylight, (0.9 - avg_20min / max_today) / 0.5, clamped 0..1 (90 % of today's max = clear, 40 % = overcast);
+//             rain makes it at least 0.75; at night only rain brings clouds
+// The clock shows 雨 while it rains, 曇り from cloud 0.5, else 晴れ.
+static const uint16_t WEATHER_FINE = 0, WEATHER_RAIN = 1, WEATHER_CLOUDY = 2;
+inline bool is_daylight(bool solar_online, const std::string &solar_status, float avg, const esphome::ESPTime &now) {
+  if (solar_online && (solar_status.rfind("Producing", 0) == 0 || solar_status.rfind("Starting", 0) == 0)) return true;
+  if (solar_online && solar_status.rfind("Standby", 0) == 0) return false;
+  if (!std::isnan(avg)) return avg > 1500;
+  return now.is_valid() && now.hour >= 7 && now.hour < 19;
+}
+inline uint16_t weather_state(bool raining, bool daylight, float avg, float max) {
+  if (raining) return WEATHER_RAIN;
+  float cloud = 0;
+  if (daylight && !std::isnan(avg) && !std::isnan(max) && max > 0) cloud = std::min(1.0f, std::max(0.0f, (0.9f - avg / max) / 0.5f));
+  return cloud >= 0.5f ? WEATHER_CLOUDY : WEATHER_FINE;
+}
+inline std::string weather_text(uint16_t w) { return w == WEATHER_RAIN ? MINI_RAIN : w == WEATHER_CLOUDY ? MINI_CLOUDY : MINI_FINE; }
+
+// "29.3℃" (one widget) and "80%" (its own widget: a CR LF line break in one widget didn't show the second line)
+inline std::string temp_text(float temp) {
+  if (std::isnan(temp)) return std::string("--") + MINI_CELSIUS;
+  char buf[12];
+  snprintf(buf, sizeof(buf), "%.1f", temp);
+  return std::string(buf) + MINI_CELSIUS;
+}
+inline std::string hum_text(float hum) {
+  if (std::isnan(hum)) return "--%";
+  char buf[8];
+  snprintf(buf, sizeof(buf), "%.0f%%", hum);
+  return buf;
 }
 
 // Sleeping at night or when the room is empty, then umbrella when raining, hot from 30 °C, else idle.
-inline uint16_t cat_mood(const esphome::ESPTime &now, bool occupied, bool raining, float temp) {
-  if (!occupied || (now.is_valid() && (now.hour >= 23 || now.hour < 7))) return CAT_SLEEPING;
-  if (raining) return CAT_UMBRELLA;
+// First match wins: asleep (room empty, or 23:00-07:00), happy (someone just came home), sad in the rain, hot from
+// 30 °C, yawning on waking (07:00-07:14), sleepy before bed (22:00-22:59), eating at meal times
+// (07:30-07:59, 12:00-12:29, 19:00-19:29), else idle.
+inline uint16_t cat_mood(const esphome::ESPTime &now, bool occupied, bool raining, float temp, bool happy) {
+  bool t = now.is_valid();
+  int hm = t ? now.hour * 100 + now.minute : 1200;
+  if (!occupied || (t && (now.hour >= 23 || now.hour < 7))) return CAT_SLEEPING;
+  if (happy) return CAT_HAPPY;
+  if (raining) return CAT_RAIN;
   if (!std::isnan(temp) && temp >= 30) return CAT_HOT;
+  if (t && hm >= 700 && hm < 715) return CAT_YAWN;
+  if (t && now.hour == 22) return CAT_SLEEPY;
+  if (t && ((hm >= 730 && hm < 800) || (hm >= 1200 && hm < 1230) || (hm >= 1900 && hm < 1930))) return CAT_EAT;
   return CAT_IDLE;
 }
 
