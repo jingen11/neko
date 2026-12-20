@@ -3,7 +3,7 @@
 # Data comes over MQTT from the box's Mosquitto, like every other board here:
 #   living-room/sensor/temperature|humidity/state, zigbee2mqtt/rain_sensor (JSON "rain"),
 #   living-room/sensor/illuminance/state (auto brightness),
-#   presence-gf/binary_sensor/occupied/state (screensaver after 10 min empty).
+#   presence-gf/binary_sensor/occupied/state (screensaver after 5 min empty).
 #
 # Wiring: the board's dedicated serial pads, TX and RX, top right next to USB-C (UART0; the log goes over USB):
 #   MAX3232 VCC 3V3(OUT) · GND GND · C6 TX pad (GPIO16) -> MAX3232 TTL input · C6 RX pad (GPIO17) <- MAX3232 TTL output
@@ -13,9 +13,9 @@
 # Never power the MAX3232 from 5 V: its TTL pins then output 5 V into the C6.
 substitutions:
   name: pixel-clock
-  rotate_every: 8s       # how long each of time / temperature / humidity stays on screen
   slideshow_every: 45s   # screensaver image interval
-  fade_steps: "12"       # x 30 ms = ~0.36 s per fade
+  # Display direction, of the natively portrait panel: 0..3 = 0°, 90°, 180°, 270°; -1 = leave the CFG's own.
+  display_direction: "3"   # 270°: the CFG has 90° (D0 0x79), this is the same landscape upside down
 
 esphome:
   name: ${name}
@@ -25,13 +25,28 @@ esphome:
     priority: -100
     then:
       - delay: 3s        # let the display finish booting
+      # Upside down (180°): the case's print needs the display mounted that way. Not stored in the display,
+      # so it is set again at every boot; the ICL pictures stay as they are.
+      - lambda: dwin::request_system_config(id(dwin_uart));
+      - delay: 200ms
+      - lambda: |-
+          id(display_cfg) = dwin::read_system_config(id(dwin_uart));
+          dwin::set_direction(id(dwin_uart), id(display_cfg), ${display_direction});
       - lambda: |-
           auto *u = id(dwin_uart);
           dwin::set_page(u, dwin::PAGE_MAIN);
           dwin::set_brightness(u, (uint8_t) id(brightness).state);
-          dwin::set_main_color(u, dwin::COLOR_FG);
-          id(slot) = 0;
-          dwin::write_text(u, dwin::VP_MAIN_TEXT, dwin::main_text(0, id(clock_time).now(), id(lr_temp).state, id(lr_hum).state));
+          dwin::write_time_digits(u, id(clock_time).now());
+      - script.execute: update_info
+      # The boot log is gone before MQTT is up: publish what the display's config was, so the rotation can be
+      # checked. Retained -> pixel-clock/display_config, e.g. "0x39", or "not read".
+      - wait_until:
+          condition: mqtt.connected
+          timeout: 60s
+      - mqtt.publish:
+          topic: ${name}/display_config
+          retain: true
+          payload: !lambda 'return id(display_cfg) < 0 ? std::string("not read") : str_sprintf("0x%02X", id(display_cfg));'
 
 esp32:
   variant: esp32c6
@@ -56,28 +71,40 @@ mqtt:
     - topic: zigbee2mqtt/rain_sensor
       then:
         - lambda: |-
-            if (!x["rain"].is<bool>()) return;
-            bool r = x["rain"];
-            if (r == id(raining)) return;
-            id(raining) = r;
-            dwin::write_word(id(dwin_uart), dwin::VP_RAIN_ICON, r ? 1 : 0);
-            id(update_cat).execute();
+            // the light cell's readings decide くもり (dwin.h weather_state); they come in the same message as rain
+            if (x["illuminance_average_20min"].is<float>()) id(light_avg) = x["illuminance_average_20min"].as<float>();
+            if (x["illuminance_maximum_today"].is<float>()) id(light_max) = x["illuminance_maximum_today"].as<float>();
+            if (x["rain"].is<bool>()) {
+              bool r = x["rain"];
+              if (r != id(raining)) { id(raining) = r; id(update_cat).execute(); }
+            }
+            id(update_info).execute();
   on_message:
+    # The solar inverter (published by neko-home) tells day from night, as on the dashboard's 3D house.
+    - topic: solar/sensor/status/state
+      then:
+        - lambda: id(solar_status) = x;
+    - topic: solar/status
+      then:
+        - lambda: id(solar_online) = x == "online";
     - topic: presence-gf/binary_sensor/occupied/state
       then:
+        # Only a change counts: the same state arrives again on every MQTT reconnect (it is retained), and
+        # restarting the countdown then would keep pushing the screensaver back.
         - lambda: |-
             bool occ = x == "ON";
             if (occ == id(occupied)) return;
             id(occupied) = occ;
+            // the cat is happy for 2 minutes when someone comes back after 30 minutes or more away
+            if (occ && id(empty_since) != 0 && millis() - id(empty_since) >= 30 * 60 * 1000UL) id(happy_until) = millis() + 2 * 60 * 1000UL;
+            if (!occ) id(empty_since) = millis();
             id(update_cat).execute();
-        - if:
-            condition:
-              lambda: return id(occupied);
-            then:
-              - script.stop: empty_room
-              - switch.turn_off: screensaver
-            else:
-              - script.execute: empty_room
+            if (occ) {
+              id(empty_room).stop();
+              id(screensaver).turn_off();
+            } else {
+              id(empty_room).execute();
+            }
 
 uart:
   id: dwin_uart
@@ -86,18 +113,41 @@ uart:
   baud_rate: 115200
 
 globals:
-  - id: slot             # 0 time, 1 temperature, 2 humidity
+  - id: display_cfg      # the display's System_Config D0 as read at boot (dwin.h read_system_config); -1 = no answer
     type: int
-    initial_value: "0"
+    initial_value: "-1"
   - id: ss_index
     type: int
     initial_value: "0"
   - id: raining
     type: bool
     initial_value: "false"
+  - id: light_avg        # the rain sensor's light cell, 20-minute average (mV); NAN until it reports
+    type: float
+    initial_value: "NAN"
+  - id: light_max        # its maximum today
+    type: float
+    initial_value: "NAN"
+  - id: solar_status     # the inverter's status text: Producing..., Starting, Standby: no sun, ...
+    type: std::string
+  - id: solar_online
+    type: bool
+    initial_value: "false"
   - id: occupied
     type: bool
     initial_value: "true"
+  - id: empty_since      # millis() when the ground floor last went empty; 0 = not since boot
+    type: uint32_t
+    initial_value: "0"
+  - id: happy_until      # millis() until which the cat is happy (someone came home)
+    type: uint32_t
+    initial_value: "0"
+  - id: cat_mood         # dwin.h CAT_*
+    type: int
+    initial_value: "0"
+  - id: cat_frame        # 0..8 within the mood's animation
+    type: int
+    initial_value: "0"
 
 time:
   - platform: sntp
@@ -109,9 +159,9 @@ time:
           - lambda: |-
               auto *u = id(dwin_uart);
               auto now = id(clock_time).now();
-              if (id(slot) == 0 && !id(screensaver).state)
-                dwin::write_text(u, dwin::VP_MAIN_TEXT, dwin::main_text(0, now, NAN, NAN));
-              dwin::write_text(u, dwin::VP_SS_TIME, dwin::main_text(0, now, NAN, NAN));
+              dwin::write_time_digits(u, now);
+              dwin::write_text(u, dwin::VP_SS_TIME, dwin::time_text(now));
+          - script.execute: update_info  # the date and weekday change at midnight
           - script.execute: update_cat   # night starts and ends on the hour
 
 sensor:
@@ -123,12 +173,14 @@ sensor:
     on_value:
       - lambda: dwin::write_word(id(dwin_uart), dwin::VP_TEMP_X10, (uint16_t) lroundf(x * 10));
       - script.execute: update_cat
+      - script.execute: update_info
   - platform: mqtt_subscribe
     id: lr_hum
     topic: living-room/sensor/humidity/state
     internal: true
     on_value:
       - lambda: dwin::write_word(id(dwin_uart), dwin::VP_HUMIDITY, (uint16_t) lroundf(x));
+      - script.execute: update_info
   # The living-room BH1750, every 30 s: sets the backlight while Auto brightness is on.
   - platform: mqtt_subscribe
     id: lr_lux
@@ -163,11 +215,10 @@ switch:
 
   - platform: template
     id: screensaver
-    name: Screensaver    # on by itself after 10 min of an empty room, off when someone is back
+    name: Screensaver    # on by itself after 5 min of an empty room, off when someone is back
     entity_category: config   # a setting of the clock, not an appliance: neko-home lists it under its settings
     optimistic: true
     turn_on_action:
-      - script.stop: rotate_main
       - globals.set:
           id: ss_index
           value: "0"
@@ -176,18 +227,20 @@ switch:
       - lambda: |-
           auto *u = id(dwin_uart);
           dwin::set_page(u, dwin::PAGE_MAIN);
-          dwin::set_main_color(u, dwin::COLOR_FG);
-          id(slot) = 0;
-          dwin::write_text(u, dwin::VP_MAIN_TEXT, dwin::main_text(0, id(clock_time).now(), NAN, NAN));
+          dwin::write_time_digits(u, id(clock_time).now());
+      - script.execute: update_info
 
 interval:
-  - interval: ${rotate_every}
+  # The cat's animation: the next of its mood's 9 frames every 170 ms (the pet GIFs' own timing).
+  - interval: 170ms
     then:
-      - if:
-          condition:
-            switch.is_off: screensaver
-          then:
-            - script.execute: rotate_main
+      - lambda: |-
+          id(cat_frame) = (id(cat_frame) + 1) % dwin::CAT_FRAMES;
+          dwin::write_word(id(dwin_uart), dwin::VP_CAT_FRAME, id(cat_mood) * dwin::CAT_FRAMES + id(cat_frame));
+  # Happy lasts 2 minutes: check each few seconds whether it has run out.
+  - interval: 5s
+    then:
+      - script.execute: update_cat
   - interval: ${slideshow_every}
     then:
       - if:
@@ -216,39 +269,33 @@ script:
                 call.set_value(pct);
                 call.perform();
 
-  # Screensaver once the room has been empty for 10 minutes; restarted by each "OFF".
+  # Screensaver once the room has been empty for 5 minutes; restarted by each "OFF".
   - id: empty_room
     mode: restart
     then:
-      - delay: 10min
+      - delay: 5min
       - switch.turn_on: screensaver
 
   - id: update_cat
     mode: single
     then:
       - lambda: |-
-          dwin::write_word(id(dwin_uart), dwin::VP_CAT_MOOD,
-                           dwin::cat_mood(id(clock_time).now(), id(occupied), id(raining), id(lr_temp).state));
+          bool happy = id(happy_until) != 0 && (int32_t) (id(happy_until) - millis()) > 0;
+          int m = dwin::cat_mood(id(clock_time).now(), id(occupied), id(raining), id(lr_temp).state, happy);
+          if (m != id(cat_mood)) { id(cat_mood) = m; id(cat_frame) = 0; }
 
-  # Fade the main text out, step time -> temperature -> humidity, fade back in.
-  - id: rotate_main
-    mode: single
+  # Everything around the time: date numbers, weekday picture, weather word, temperature and humidity.
+  - id: update_info
+    mode: queued
     then:
-      - repeat:
-          count: ${fade_steps}
-          then:
-            - lambda: |-
-                float t = dwin::ease((iteration + 1) / (float) ${fade_steps});
-                dwin::set_main_color(id(dwin_uart), dwin::blend565(dwin::COLOR_FG, dwin::COLOR_BG, t));
-            - delay: 30ms
       - lambda: |-
-          id(slot) = (id(slot) + 1) % 3;
-          dwin::write_text(id(dwin_uart), dwin::VP_MAIN_TEXT,
-                           dwin::main_text(id(slot), id(clock_time).now(), id(lr_temp).state, id(lr_hum).state));
-      - repeat:
-          count: ${fade_steps}
-          then:
-            - lambda: |-
-                float t = dwin::ease((iteration + 1) / (float) ${fade_steps});
-                dwin::set_main_color(id(dwin_uart), dwin::blend565(dwin::COLOR_BG, dwin::COLOR_FG, t));
-            - delay: 30ms
+          auto *u = id(dwin_uart);
+          auto now = id(clock_time).now();
+          dwin::write_word(u, dwin::VP_WEEKDAY, dwin::weekday_index(now));
+          dwin::write_text(u, dwin::VP_MONTH_TEXT, dwin::month_text(now));
+          dwin::write_text(u, dwin::VP_DAYNUM_TEXT, dwin::daynum_text(now));
+          bool day = dwin::is_daylight(id(solar_online), id(solar_status), id(light_avg), now);
+          uint16_t w = dwin::weather_state(id(raining), day, id(light_avg), id(light_max));
+          dwin::write_text(u, dwin::VP_WEATHER_TEXT, dwin::weather_text(w));
+          dwin::write_text(u, dwin::VP_TEMP_TEXT, dwin::temp_text(id(lr_temp).state));
+          dwin::write_text(u, dwin::VP_HUM_TEXT, dwin::hum_text(id(lr_hum).state));

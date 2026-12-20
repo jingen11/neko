@@ -127,15 +127,18 @@ Leave it out of the alarm (neko-home, **Settings → Sensors**): going offline w
 
 ## Pixel clock (`pixel-clock.yaml`)
 
-An ESP32-C6-Zero-B driving a DWIN 8.8" 1920×480 smart display (DMG19480C088_03W). The display stores the UI itself (pages, fonts, cat frames, screensaver images, loaded from its SD card); the board only writes values to it over serial, with the frame helpers in `dwin.h`. Its Mosquitto user is `clock`; its topics use `pixel-clock/`.
+An ESP32-C6-Zero-B driving a DWIN 8.8" 1920×480 smart display (DMG19480C088_03W). The display stores the UI itself (pages, fonts, icons, the cat's frames, screensaver pictures, loaded from an SD card); the board only writes values to it over serial, with the frame helpers in `dwin.h`. Its Mosquitto user is `clock`; its topics use `pixel-clock/`.
 
 Wiring: MAX3232 RS232↔TTL module at 3V3(OUT) (never 5 V: its TTL pins would put 5 V into the C6), on the board's dedicated serial pads: **TX pad (GPIO16) → the module's TTL input, RX pad (GPIO17) ← its TTL output**. The logger goes over USB, so those pads are free. The module's TXD/RXD labels are ambiguous: find out which header pin is which with a USB-serial adapter first (`dwin-test.py`, or bridge DB9 pins 2 and 3 for a loopback). A UART routed to GP18/GP19 put no signal on those pads at all, so keep it on TX/RX. Its DB9 goes through a straight male-male gender changer to the display's HDL65011 cable; a 12 V 1 A adapter powers the display. A working link gets `5A A5 03 82 4F 4B` ("OK") back from the display for every write.
 
+The page, left to right: the date stacked vertically (`12`/月/`18`/日), the weekday stacked (`木曜日`) with its element below (日 sun, 月 moon, 火 fire, 水 water, 木 tree, 金 gold, 土 earth), 午前/午後, the big time `09時07分` (12-hour, Japanese style: 午前0時–午前11時, 午後0時–午後11時), the cat at the top right, and below it the weather word, temperature and humidity.
+
 | Reads | For |
 |---|---|
-| `living-room/sensor/temperature/state`, `.../humidity/state` | The main text, which fades between time, temperature and humidity |
-| `zigbee2mqtt/rain_sensor` (`rain`) | Rain icon and the cat's umbrella: raining now, not a forecast |
-| `presence-gf/binary_sensor/occupied/state` | Screensaver after 10 min of an empty room, off when someone is back |
+| `living-room/sensor/temperature/state`, `.../humidity/state` | Temperature and humidity; the cat is hot from 30 °C |
+| `zigbee2mqtt/rain_sensor` (`rain`, `illuminance_average_20min`, `illuminance_maximum_today`) | 雨 while it rains; otherwise 曇り or 晴れ by the same rule as neko-home's 3D house (`readWeather` in `home/public/app.js`): in daylight, cloud = (0.9 − average / today's maximum) / 0.5, and 曇り from 0.5 |
+| `solar/sensor/status/state`, `solar/status` | Day or night for the weather (the inverter producing = day), as on the dashboard; without it, the light cell, then 07:00–19:00 |
+| `presence-gf/binary_sensor/occupied/state` | Screensaver after 5 min of an empty room (only a change counts: the retained state arriving again on a reconnect doesn't restart the countdown), off when someone is back; the cat sleeps when the room is empty and is happy for 2 min when someone comes back after 30 min or more |
 | `living-room/sensor/illuminance/state` | Backlight, while Auto brightness is on: 35 % at 5 lx or darker, 100 % from 500 lx, log scale between (`brightness_for_lux` in `dwin.h`) |
 
 | Topic | Payload |
@@ -146,18 +149,43 @@ Wiring: MAX3232 RS232↔TTL module at 3V3(OUT) (never 5 V: its TTL pins would pu
 
 Screensaver and Auto brightness are `entity_category: config`, so neko-home lists them as the clock's settings, not as appliances. Keep the display from shining on the living-room BH1750, or the brightness creeps up on itself.
 
-The DGUS project (DGUS V7.651, Windows only) must use the addresses at the top of `dwin.h`. Checked against DWIN's *T5L DGUS II Application Development Guide* V2.9 and on the display: the text widget's colour is at SP offset 3 (the fades), and the brightness register 0x0082 takes two bytes, on and standby.
+**The cat** is the virtual pet (`web/public/pet/*.gif`, 64×64, 9 frames at 170 ms) ×4. The C6 steps through the frames itself every 170 ms (DGUS's animation widget plays only one loop). First match wins: asleep (room empty, or 23:00–07:00) → happy (someone just came home) → sad in the rain → sick when hot → yawn (07:00–07:14) → sleepy (22:00–22:59) → eat (07:30, 12:00, 19:00, 30 min each) → idle.
 
-| Page | Picture | Widgets |
+### The display project (DGUS)
+
+The DGUS project (DGUS V7.651, Windows only) must use the addresses at the top of `dwin.h`. Checked against DWIN's *T5L DGUS II Application Development Guide* V2.9 and on the display.
+
+| Page 0 widget | Type | VP | Position / box | Settings |
+|---|---|---|---|---|
+| Month, day | Text Display | `5070`, `5074` | (40,48)–(136,144), (40,240)–(136,336) | GB2312, Font0 0, Font1 23, 96×96 dots, centred |
+| Weekday | Variable Icon | `5015` | (160, 40) | lib 52, 0–6 → icons 14–20 |
+| 午前/午後 | Variable Icon | `5046` | (290, 96) | lib 52, 0–1 → icons 12–13 |
+| Time digits | Artistic Variable ×4 | `5040`–`5043` | x 450 / 594 / 882 / 1026, y 96 | lib 52, ICON0 0, 1 digit (`write_time_digits` writes all four in one frame) |
+| The cat | Variable Icon | `5014` | (1540, 40), 256×256 | lib 52, 0–71 → icons 24–95 (mood × 9 + frame) |
+| Weather, temperature, humidity | Text Display | `5050`, `5058`, `5060` | (1400,330)–(1530,390), (1560,330)–(1770,390), (1790,330)–(1910,390) | GB2312, Font0 0, Font1 15, 60×60 dots |
+
+Pages 1–10 are the screensaver pictures, each with a corner clock: Text Display `5020`, (1640,360)–(1880,456), GB2312, Font0 0, 96×96 dots, right-aligned. 時 and 分 of the big time, and 月 and 日 of the date column, are drawn into page 0's background picture.
+
+**Everything on the display is made by two scripts** in `sensors/dwin/`, from PixelMplus12 (M+ FONT LICENSE, not in the repo: [PixelMplus](https://github.com/itouhiro/PixelMplus)), `icon-sheet.png` and the pet GIFs:
+
+```bash
+cd sensors/dwin
+python gen_dwin_fonts.py 0_pixelmplus_ascii.HZK 23_pixelmplus48_gb2312.BIN 15_pixelmplus60_mini.BIN  # PixelMplus12-Regular.ttf here
+python gen_dwin_images.py --font PixelMplus12-Regular.ttf --out out --screensaver <folder of 10 pictures>
+```
+
+| SD card file (`DWIN_SET`) | Flash slots (256 KB each) | What |
 |---|---|---|
-| 0 | black, 1920×480 | Text Display VP `0x5000`, SP `0x6000`, box (120,176)–(640,304); Data Variables VP `0x5010` (1 decimal) and `0x5011` |
-| 1–10 | the screensaver pictures (1920×480) | Text Display VP `0x5020` (the corner clock), box (1700,390)–(1880,454), right-aligned |
+| `0_pixelmplus_ascii.HZK` | 0–11 | PixelMplus ASCII, every size 4×8–64×128. **The T5L uses an ASCII font only in slot 0** ("ASCII字库即为T5L专用0号字库", DWIN's font tool): one in another slot is ignored and the built-in font shows instead |
+| `13TouchFile.bin`, `14ShowFile.bin`, `22_Config.bin` | 13, 14, 22 | DGUS's Generate output |
+| `15_pixelmplus60_mini.BIN` | 15 | Only the weather row's characters at 60×60, at codes A1A1–A1A8 (`MINI_*` in `dwin.h`) |
+| `23_pixelmplus48_gb2312.BIN` | 23–31 | GB2312 at 48×48; 曇 sits in 昙's code `EABC`, since GB2312 has no 曇 |
+| `32.ICL` | 32–39 | The 11 page pictures (0, then the screensaver 1–10) |
+| `52.ICL` | 52–58 | The 96 icons (`gen_dwin_images.py` lists them) |
 
-- **Text widgets use GBK encoding** with the built-in font 0: in 8-bit mode font 0 draws garbage. In GBK, ASCII characters are half the X dots wide, so X/Y dots 128/128 gives 64×128 characters. Font 0 has no `°`, so the temperature's degree sign doesn't show yet.
-- **Screensaver pages are 1–10, straight after page 0** (`PAGE_SS_FIRST` in `dwin.h`), so the picture bundle has no gap in its numbers.
-- **The project's size** is `SCREENDSIZE=1920X480` in `DWprj.hmi`. DGUS rewrites that file on save, so change it there only with DGUS closed.
-- **The ICL generator** writes `Root.icl` (sometimes in `DWIN_SET\Out`). Copy it to `DWIN_SET\32.ICL`, with every page picture in order: 0, then 1–10.
-- **The SD card:** FAT32 with 4 KB clusters, 16 GB or smaller. `DWIN_SET` gets `13TouchFile.bin`, `14ShowFile.bin`, `22_Config.bin` and `32.ICL`, but **not `T5LCFG.CFG`**: the display keeps its own working config, and a wrong one can leave the screen dark. To update: power off, insert the card, power on and wait, then power off, remove the card and power on.
+- **The ICL generator** writes `Root.icl` (sometimes in `DWIN_SET\Out`): copy it to `32.ICL` or `52.ICL`. Add the images in **number order**; Windows may list them 0, 1, 10, 100.
+- **The project's size** is `SCREENDSIZE=1920X480` in `DWprj.hmi`. DGUS rewrites that file on save, so change it there only with DGUS closed. Type numbers with half-width input: a full-width `５` ended up in the project once.
+- **The SD card:** FAT32 with 4 KB clusters, 16 GB or smaller, without `T5LCFG.CFG` (the display keeps its own working config, and a wrong one can leave the screen dark). Power off, insert the card, power on and wait (about a minute), power off, remove the card, power on. The display keeps everything in its own 16 MB flash, so the card isn't needed afterwards.
 
 ## Setup
 
