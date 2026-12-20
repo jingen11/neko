@@ -44,7 +44,6 @@ static const uint16_t REG_PAGE = 0x0084;
 // System_Config (DGUS II guide 4.2): read 2 words -> D3 D2 D1 D0; D0 is the CFG file's byte 0x05, its bits 1-0 the
 // display direction (00 0°, 01 90°, 10 180°, 11 270°). A write (5A 00 00 D0) lasts until the display loses power.
 static const uint16_t REG_SYSTEM_CONFIG = 0x0080;
-static const uint8_t DIRECTION_180 = 0b10;
 
 // Pages
 static const uint16_t PAGE_MAIN = 0;
@@ -97,7 +96,7 @@ inline void set_page(UARTComponent *u, uint16_t page) {
 
 // Same value for "on" and "standby" brightness, so the display never dims itself.
 // Keep >= 35: DWIN warns of flicker at 1-30 %.
-// Ask for System_Config; the answer is read by apply_direction() a moment later.
+// Ask for System_Config; the answer is read by read_system_config() a moment later.
 inline void request_system_config(UARTComponent *u) {
   uint8_t rx;
   while (u->available()) u->read_byte(&rx);  // drop earlier ACKs (5A A5 03 82 4F 4B)
@@ -105,19 +104,25 @@ inline void request_system_config(UARTComponent *u) {
   u->write_array(f, sizeof f);
 }
 
-// Rotate the picture: keep the rest of D0 (CRC, buzzer, upload, sound, backlight) and set only the direction bits.
-// With no answer, start from 0x38 (CRC off, initial values, upload and sound on: the guide's default).
-inline void apply_direction(UARTComponent *u, uint8_t direction) {
+// The answer to request_system_config(): D0, or -1 if none came back.
+inline int read_system_config(UARTComponent *u) {
   std::vector<uint8_t> rx;
   uint8_t b;
   while (u->available() && u->read_byte(&b)) rx.push_back(b);
-  int d0 = -1;
   for (size_t i = 0; i + 7 < rx.size(); i++)  // answer: 5A A5 08 83 00 80 02 D3 D2 D1 D0
     if (rx[i] == 0x83 && rx[i + 1] == (REG_SYSTEM_CONFIG >> 8) && rx[i + 2] == (REG_SYSTEM_CONFIG & 0xFF) && rx[i + 3] == 0x02)
-      d0 = rx[i + 7];
-  uint8_t cfg = d0 >= 0 ? (uint8_t) d0 : 0x38;
-  cfg = (cfg & ~0x03) | (direction & 0x03);
-  ESP_LOGI("dwin", "System_Config D0 %s 0x%02X -> 0x%02X", d0 >= 0 ? "read" : "not read, assumed", d0 >= 0 ? d0 : 0x38, cfg);
+      return rx[i + 7];
+  ESP_LOGW("dwin", "System_Config not read (%u bytes back)", (unsigned) rx.size());
+  return -1;
+}
+
+// Set the direction bits (0..3 = 0°, 90°, 180°, 270° of the native portrait panel) and keep the rest of D0
+// (CRC, buzzer, upload, sound, backlight). An absolute value, not a toggle: the display keeps a write until it loses
+// power, so a C6-only reboot reads back the already-turned value and must not turn it again.
+inline void set_direction(UARTComponent *u, int d0, int direction) {
+  if (d0 < 0 || direction < 0 || direction > 3 || (d0 & 0x03) == direction) return;
+  uint8_t cfg = (uint8_t) ((d0 & ~0x03) | direction);
+  ESP_LOGI("dwin", "System_Config D0 0x%02X -> 0x%02X", d0, cfg);
   write_bytes(u, REG_SYSTEM_CONFIG, {0x5A, 0x00, 0x00, cfg});
 }
 

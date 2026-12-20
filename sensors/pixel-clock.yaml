@@ -14,6 +14,8 @@
 substitutions:
   name: pixel-clock
   slideshow_every: 45s   # screensaver image interval
+  # Display direction, of the natively portrait panel: 0..3 = 0°, 90°, 180°, 270°; -1 = leave the CFG's own.
+  display_direction: "3"   # 270°: the CFG has 90° (D0 0x79), this is the same landscape upside down
 
 esphome:
   name: ${name}
@@ -27,13 +29,24 @@ esphome:
       # so it is set again at every boot; the ICL pictures stay as they are.
       - lambda: dwin::request_system_config(id(dwin_uart));
       - delay: 200ms
-      - lambda: dwin::apply_direction(id(dwin_uart), dwin::DIRECTION_180);
+      - lambda: |-
+          id(display_cfg) = dwin::read_system_config(id(dwin_uart));
+          dwin::set_direction(id(dwin_uart), id(display_cfg), ${display_direction});
       - lambda: |-
           auto *u = id(dwin_uart);
           dwin::set_page(u, dwin::PAGE_MAIN);
           dwin::set_brightness(u, (uint8_t) id(brightness).state);
           dwin::write_time_digits(u, id(clock_time).now());
       - script.execute: update_info
+      # The boot log is gone before MQTT is up: publish what the display's config was, so the rotation can be
+      # checked. Retained -> pixel-clock/display_config, e.g. "0x39", or "not read".
+      - wait_until:
+          condition: mqtt.connected
+          timeout: 60s
+      - mqtt.publish:
+          topic: ${name}/display_config
+          retain: true
+          payload: !lambda 'return id(display_cfg) < 0 ? std::string("not read") : str_sprintf("0x%02X", id(display_cfg));'
 
 esp32:
   variant: esp32c6
@@ -100,6 +113,9 @@ uart:
   baud_rate: 115200
 
 globals:
+  - id: display_cfg      # the display's System_Config D0 as read at boot (dwin.h read_system_config); -1 = no answer
+    type: int
+    initial_value: "-1"
   - id: ss_index
     type: int
     initial_value: "0"
