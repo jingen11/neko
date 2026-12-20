@@ -23,6 +23,11 @@ esphome:
     priority: -100
     then:
       - delay: 3s        # let the display finish booting
+      # Upside down (180°): the case's print needs the display mounted that way. Not stored in the display,
+      # so it is set again at every boot; the ICL pictures stay as they are.
+      - lambda: dwin::request_system_config(id(dwin_uart));
+      - delay: 200ms
+      - lambda: dwin::apply_direction(id(dwin_uart), dwin::DIRECTION_180);
       - lambda: |-
           auto *u = id(dwin_uart);
           dwin::set_page(u, dwin::PAGE_MAIN);
