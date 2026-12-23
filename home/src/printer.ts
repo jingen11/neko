@@ -225,18 +225,37 @@ db.exec(`
     plug  TEXT NOT NULL,               -- as printer_plug: each plug keeps its own history
     at    INTEGER NOT NULL,            -- ms since epoch, on the minute
     power REAL NOT NULL,               -- W
+    status TEXT,                       -- what the printer was doing (powerStatus); null if not known (added later: see below)
     PRIMARY KEY (plug, at)
   ) WITHOUT ROWID;
 `);
+// tables made before the status was recorded get its column
+if (!(db.prepare("PRAGMA table_info(printer_power)").all() as { name: string }[]).some((c) => c.name === "status"))
+  db.exec("ALTER TABLE printer_power ADD COLUMN status TEXT");
 const qPlug = db.prepare("SELECT plug FROM printer_plug WHERE id = 1");
 const qSetPlug = db.prepare("INSERT INTO printer_plug (id, plug) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET plug = excluded.plug");
 const qClearPlug = db.prepare("DELETE FROM printer_plug");
-const qPower = db.prepare("INSERT OR IGNORE INTO printer_power (plug, at, power) VALUES (?, ?, ?)");
+const qPower = db.prepare("INSERT OR IGNORE INTO printer_power (plug, at, power, status) VALUES (?, ?, ?, ?)");
 // node:sqlite binds JS numbers as REAL: the bucket is cast so `at / bucket` is integer division
 const qPowerRange = db.prepare(`
   SELECT (at / CAST(?1 AS INTEGER)) * CAST(?1 AS INTEGER) AS t, AVG(power) AS power
   FROM printer_power WHERE plug = ?2 AND at >= ?3 GROUP BY at / CAST(?1 AS INTEGER) ORDER BY t
 `);
+
+const qStatusRange = db.prepare(`
+  SELECT (at / CAST(?1 AS INTEGER)) * CAST(?1 AS INTEGER) AS t, status, COUNT(*) AS n
+  FROM printer_power WHERE plug = ?2 AND at >= ?3 AND status IS NOT NULL GROUP BY at / CAST(?1 AS INTEGER), status ORDER BY n
+`);
+const qByStatus = db.prepare(`
+  SELECT status, AVG(power) AS power, COUNT(*) AS minutes FROM printer_power
+  WHERE plug = ? AND at >= ? AND status IS NOT NULL GROUP BY status ORDER BY power DESC
+`);
+// energy: each recorded minute counts for a sixtieth of an hour at its power; minutes with no reading aren't guessed
+const qEnergy = db.prepare(`
+  SELECT strftime(?1, at / 1000, 'unixepoch', 'localtime') AS k, SUM(power) / 60000.0 AS kwh
+  FROM printer_power WHERE plug = ?2 AND at >= ?3 GROUP BY k
+`);
+const qEnergySince = db.prepare("SELECT SUM(power) / 60000.0 AS kwh, MIN(at) AS first FROM printer_power WHERE plug = ? AND at >= ?");
 
 const chosenPlug = () => (qPlug.get() as { plug: string } | undefined)?.plug ?? null;
 
@@ -262,13 +281,59 @@ function plugs(): Plug[] {
     .sort((a, b) => a.label.localeCompare(b.label));
 }
 
-/** The plugs to choose from, the chosen one, and its power over the last `hours`, averaged to at most ~720 points. */
-export function printerPower(hours: number): { hours: number; plug: string | null; plugs: Plug[]; items: { at: number; power: number }[] } {
+export interface PrinterEnergy {
+  by: "hour" | "day";
+  /** every hour or day of the period, the current one last; kwh is null where nothing was recorded */
+  items: { at: number; kwh: number | null }[];
+  /** kWh over all of them */
+  total: number;
+  /** the print under way: kWh so far, and whether recording only began after the print did */
+  print: { kwh: number; partial: boolean } | null;
+}
+/** kWh per clock hour for up to 24 h, else per calendar day (the server's local time) */
+function energy(plug: string, hours: number): PrinterEnergy {
+  const by = hours <= 24 ? "hour" : "day";
+  const n = by === "hour" ? hours : Math.ceil(hours / 24);
+  const p2 = (v: number) => String(v).padStart(2, "0");
+  const slots = Array.from({ length: n }, (_, i) => {
+    const d = new Date();
+    if (by === "hour") d.setMinutes(0, 0, 0);
+    else d.setHours(0, 0, 0, 0);
+    if (by === "hour") d.setTime(d.getTime() - (n - 1 - i) * 3_600_000);
+    else d.setDate(d.getDate() - (n - 1 - i));
+    const day = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+    return { at: d.getTime(), key: by === "hour" ? `${day} ${p2(d.getHours())}` : day };
+  });
+  const rows = qEnergy.all(by === "hour" ? "%Y-%m-%d %H" : "%Y-%m-%d", plug, slots[0].at) as { k: string; kwh: number }[];
+  const found = new Map(rows.map((r) => [r.k, r.kwh]));
+  const round = (v: number) => Math.round(v * 10_000) / 10_000;
+  const busy = state.available && (state.state === "printing" || state.state === "paused");
+  let print: PrinterEnergy["print"] = null;
+  if (busy && state.at !== null && state.elapsed !== null) {
+    const start = state.at - state.elapsed * 1000;
+    const r = qEnergySince.get(plug, start) as { kwh: number | null; first: number | null };
+    if (r.kwh !== null && r.first !== null) print = { kwh: round(r.kwh), partial: r.first - start > 2 * MINUTE };
+  }
+  return {
+    by,
+    items: slots.map((s) => ({ at: s.at, kwh: found.has(s.key) ? round(found.get(s.key)!) : null })),
+    total: round(rows.reduce((a, r) => a + r.kwh, 0)),
+    print,
+  };
+}
+
+/** The plugs to choose from, the chosen one, its energy, and its power over the last `hours`, averaged to at most ~720 points. */
+export function printerPower(hours: number): { hours: number; plug: string | null; plugs: Plug[]; items: { at: number; power: number; status: string | null }[]; byStatus: { status: string; power: number; minutes: number }[]; energy: PrinterEnergy | null } {
   const span = hours * 3_600_000;
   const bucket = Math.max(MINUTE, Math.round(span / 720 / MINUTE) * MINUTE);
   const plug = chosenPlug();
   const rows = plug ? (qPowerRange.all(bucket, plug, Date.now() - span) as { t: number; power: number }[]) : [];
-  return { hours, plug, plugs: plugs(), items: rows.map((r) => ({ at: Number(r.t), power: Math.round(r.power * 10) / 10 })) };
+  const since = Date.now() - span;
+  // a bucket's status is the one it spent most minutes in: rows come fewest first, so the last one set wins
+  const statusAt = new Map<number, string>();
+  if (plug) for (const r of qStatusRange.all(bucket, plug, since) as { t: number; status: string }[]) statusAt.set(Number(r.t), r.status);
+  const byStatus = plug ? (qByStatus.all(plug, since) as { status: string; power: number; minutes: number }[]) : [];
+  return { hours, plug, plugs: plugs(), byStatus: byStatus.map((r) => ({ ...r, power: Math.round(r.power * 10) / 10 })), items: rows.map((r) => ({ at: Number(r.t), power: Math.round(r.power * 10) / 10, status: statusAt.get(Number(r.t)) ?? null })), energy: plug ? energy(plug, hours) : null };
 }
 
 /** Choose the plug (an id from `plugs`), or null for none. Recorded history is kept. False for an id that isn't a plug. */
@@ -279,12 +344,24 @@ export function setPrinterPlug(id: string | null): boolean {
   return true;
 }
 
+/**
+ * What the printer is doing, as far as its power goes: its status, except "Heating" while a heater is more than HEATING_C
+ * short of its target. Klipper calls that "printing" (or "standby" for a preheat), but it draws far more than either.
+ */
+const HEATING_C = 5;
+function powerStatus(): string | null {
+  if (!polled) return null;
+  if (!state.available) return "Offline";
+  const warming = [state.nozzle, state.bed].some((h) => h.target && h.temperature !== null && h.target - h.temperature > HEATING_C);
+  return warming ? "Heating" : state.statusText;
+}
+
 function samplePower(at: number) {
   const plug = chosenPlug();
   const e = plug ? entity(plug) : undefined;
   // a gap means "unknown": the broker down, or the plug offline. A plug reports only changes, so its last value stands till the next
   if (!plug || !e || !snapshot().connected || device(e.device)?.available === false) return;
-  if (typeof e.value === "number" && Number.isFinite(e.value)) qPower.run(plug, at, e.value);
+  if (typeof e.value === "number" && Number.isFinite(e.value)) qPower.run(plug, at, e.value, powerStatus());
 }
 
 export function startPrinter(log: { info: (m: string) => void; warn: (m: string) => void }) {
