@@ -177,6 +177,20 @@ curl 'localhost:8090/api/solar/history?hours=24'    # power, averaged to at most
 curl 'localhost:8090/api/solar/days?days=30'        # kWh per day
 ```
 
+## 3D printer
+
+`src/printer.ts` reads the Ender 3 (Klipper on a Raspberry Pi) through Moonraker every 10 s: `PRINTER_URL=https://printer.home.je-dev.com` in `.env`; without it it stays off. It only reads: starting, pausing and cancelling stay in Mainsail, which the tab links to.
+
+- **Why Caddy's address** and not the Pi's: macOS Local Network privacy blocks this app from LAN hosts (see [Laundry in the rain](#laundry-in-the-rain)), but the Caddy address is this Mac's own tailnet address, and Caddy can reach the Pi. So no relay is needed.
+- **Printer tab**: state, progress, time left (the slicer's estimate minus the time printed so far), filament, nozzle, bed and fan, and a webcam picture refreshed every 10 s.
+- **MQTT**: published with Home Assistant discovery as the device `ender3`, so automations can use it: `ender3/sensor/<object>/state` for `status` (*Idle*, *Printing*, *Paused*, *Finished*, *Cancelled*, *Error*, *Klipper not ready*), `progress` (%), `remaining` (min, 0 when unknown), `file`, and the diagnostic `nozzle_temperature` and `bed_temperature`; `ender3/status` is `online`/`offline`.
+- **Alarm**: switch `ender3` off under **Settings → Sensors**, or turning the printer off while armed counts as a board going offline and sounds the siren.
+
+```bash
+curl localhost:8090/api/printer                         # now
+curl localhost:8090/api/printer/snapshot -o printer.jpg  # the webcam
+```
+
 ## Laundry in the rain
 
 `src/laundry.ts`: when a rain sensor (`rain_sensor`) goes from dry to wet, the app takes a snapshot from each camera in `LAUNDRY_CAMERAS` (default `back_door_cam,side_corridor,back_corridor`) and asks a vision model whether laundry is hanging there. For each camera where it is, a push notification goes out with that snapshot attached. If the check can't finish (a camera doesn't answer, or the model is down), a plain "check the laundry" notification goes out instead, so you can look yourself. Only dry → wet counts, never a value replayed on reconnect, and there's at most one check an hour from rain.
@@ -245,6 +259,8 @@ Live updates are server-sent events on `/api/events`; `flush_interval -1` sends 
 | `GET /api/solar` | the inverter now: `power`, `inputPower` (W), `dailyYield`, `totalYield` (kWh), `status`, `statusText`, `producing`, `strings`, `available`; `{"configured": false}` without `SOLAR_HOST` |
 | `GET /api/solar/history?hours=` | solar power over the last `hours` (default 24), at most ~720 points |
 | `GET /api/solar/days?days=` | kWh per day over the last `days` (default 30), today so far included |
+| `GET /api/printer` | the 3D printer now: `state`, `statusText`, `file`, `progress` (%), `elapsed`, `remaining` (s), `nozzle`, `bed`, `fan`, `available`; `{"configured": false}` without `PRINTER_URL` |
+| `GET /api/printer/snapshot` | JPEG of what the printer's webcam sees now; `502` if it doesn't answer |
 | `GET /api/cameras/:cam/snapshot` | JPEG of what a Frigate camera sees now (`FRIGATE_URL`); `404` for a name that isn't a camera, `502` if Frigate doesn't answer |
 | `GET /api/laundry` | the last laundry check: `at`, `reason` (`rain` / `manual`), `ms`, `cameras` (`camera`, `label`, `laundry`, `what`), `error` |
 | `POST /api/laundry/check` | run a laundry check now and return it; `{"notify": true}` to send its notifications |

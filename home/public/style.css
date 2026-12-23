@@ -360,11 +360,12 @@ button.tool:active img{transform:scale(.88)}
   .app{position:static;display:flex;flex-direction:column}
   .rail{position:sticky;top:0;order:1;inset:auto;width:auto;flex-direction:row;padding:8px 12px;border-radius:0;border-width:0 0 1px}
   .logo{width:40px;height:40px}
-  .rail-nav{flex-direction:row;margin-left:auto}
+  /* more buttons than fit across a phone: they scroll sideways */
+  .rail-nav{flex-direction:row;margin-left:auto;min-width:0;overflow-x:auto;scrollbar-width:none}
+  .rail-btn{flex:none}
   .link{margin:0}
 }
 @media (max-width:420px){
-  /* six rail buttons and the logo across a phone */
   .rail{gap:8px}
   .rail-nav{gap:2px}
   .rail-btn{width:40px;height:40px}
@@ -485,6 +486,11 @@ button.tool:active img{transform:scale(.88)}
 .sol-bar{fill:var(--solar);opacity:.75}
 .sol-bar.today{opacity:1}
 .sol-bar:hover{opacity:1}
+.prt-bar{height:8px;border-radius:4px;background:var(--line);overflow:hidden}
+.prt-bar i{display:block;height:100%;border-radius:4px;background:var(--accent)}
+.prt-file{overflow-wrap:anywhere}
+.prt-cam{display:block;width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:var(--r-sm);background:var(--line)}
+.prt-open{display:grid;place-items:center;text-decoration:none}
 .stat .note{display:block;font-size:12px;margin-top:2px}
 .clim-tip{position:absolute;top:-6px;transform:translate(-50%,-100%);padding:4px 8px;border-radius:8px;background:var(--ink);color:#fff;
   font-size:12px;white-space:nowrap;pointer-events:none;box-shadow:var(--shadow)}

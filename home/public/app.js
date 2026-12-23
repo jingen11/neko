@@ -1407,6 +1407,44 @@ function solarHtml(){
       <p class="note">Production only: without a power meter the inverter can't tell what the house uses or what goes to the grid.</p>
     </article>`;
 }
+/* ---------- the 3D printer (read by the server every 10 s, printer.ts) ---------- */
+const prt={now:null,error:false,loading:false,shot:0};
+async function loadPrinter(){
+  if(prt.loading)return; prt.loading=true;
+  try{const r=await fetch('api/printer');if(!r.ok)throw 0;prt.now=await r.json();prt.error=false;prt.shot=Date.now();}
+  catch{prt.error=true;} finally{prt.loading=false;}
+  if(page==='printer')renderPanel();
+}
+setInterval(()=>{if(page==='printer'&&!document.hidden)loadPrinter();},10_000);
+/** seconds as "19 h 32 min" or "8 min" */
+const fmtDur=s=>{if(typeof s!=='number')return '—';const m=Math.round(s/60);return m>=60?`${Math.floor(m/60)} h ${m%60} min`:`${m} min`;};
+/** the Printer tab: the print, temperatures and the webcam */
+function printerHtml(){
+  const p=prt.now, head=headHtml('3D printer','Ender 3: the print, temperatures and webcam');
+  if(prt.error&&!p)return `${head}<p class="empty">Couldn't load the printer from neko-home. Trying again every 10 s.</p>`;
+  if(!p)return `${head}<p class="empty">Loading…</p>`;
+  if(!p.configured)return `${head}<p class="empty">No printer set up. Set PRINTER_URL in neko-home's .env and restart it.</p>`;
+  const busy=p.state==='printing'||p.state==='paused';
+  const end=busy&&typeof p.remaining==='number'?new Date(p.at+p.remaining*1000):null;
+  const temp=(name,t)=>`<div class="stat"><span class="label">${name}</span><strong>${typeof t.temperature==='number'?`${Math.round(t.temperature)} °C`:'—'}</strong><span class="note mono">${t.target?`of ${t.target}°`:'heater off'}</span></div>`;
+  const used=typeof p.filamentUsed==='number'?`${p.filamentUsed.toFixed(1)}${p.filamentTotal?` of ${p.filamentTotal.toFixed(1)}`:''} m`:'';
+  const link=`<a class="btn prt-open" href="${esc(p.url)}" target="_blank" rel="noopener">Open Mainsail</a>`;
+  if(!p.available)return `${head}
+    <article class="panel-card off"><div class="card-head"><div><span class="label">Printer</span><strong class="big">Offline</strong>
+      <p class="note">${p.error?`The printer isn't answering (${esc(p.error)}).`:'Waiting for the printer to answer.'}</p></div></div></article>${link}`;
+  return `${head}
+    <article class="panel-card${busy?' on':' off'}">
+      <div class="card-head"><div><span class="label">${esc(p.statusText)}</span><strong class="big">${busy?`${p.progress}%`:p.state==='klipper'?'Not ready':esc(p.statusText)}</strong>
+        ${p.file?`<p class="note prt-file">${esc(p.file)}</p>`:''}
+        ${p.message?`<p class="note prt-file">${esc(p.message)}</p>`:''}</div></div>
+      ${busy?`<div class="prt-bar" role="progressbar" aria-label="Print progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${p.progress}"><i style="width:${p.progress}%"></i></div>
+      <p class="note">${end?`About ${fmtDur(p.remaining)} left, done ${end.toLocaleString(undefined,{weekday:'short',hour:'2-digit',minute:'2-digit'})}`:'Time left unknown'}</p>`:''}
+      ${p.file?`<p class="note">${busy?'Running for':'Took'} ${fmtDur(p.elapsed)}${used?` · ${used}${p.filamentType?` ${esc(p.filamentType)}`:''}`:''}</p>`:''}
+      ${p.state==='klipper'?'':`<div class="stats">${temp('Nozzle',p.nozzle)}${temp('Bed',p.bed)}<div class="stat"><span class="label">Fan</span><strong>${p.fan??'—'}%</strong></div></div>`}
+    </article>
+    <article class="panel-card"><span class="label">Webcam</span><img class="prt-cam" src="api/printer/snapshot?t=${prt.shot}" alt="What the printer's webcam sees now"></article>
+    ${link}`;
+}
 // range buttons and the hover crosshair, delegated so they survive the panel's live redraws
 panel.addEventListener('click',ev=>{
   const b=ev.target.closest('[data-crange]'); if(!b)return;
@@ -2333,7 +2371,7 @@ function renderPanel(){
   }
   // the device form: don't redraw under the caret or an open dropdown (its values are kept in `edit`)
   if(page==='devices'&&edit.id&&!edit.busy&&f&&panel.contains(f)&&f.closest('.dev-edit')&&f.matches('input,select'))return;
-  const html=page==='devices'?devicesHtml():page==='climate'?climateHtml():page==='solar'?solarHtml():overviewHtml();
+  const html=page==='devices'?devicesHtml():page==='climate'?climateHtml():page==='solar'?solarHtml():page==='printer'?printerHtml():overviewHtml();
   if(panel._html===html)return;
   panel._html=html; morph(panel,html);
   if(page==='devices')bindDevices();
@@ -2597,6 +2635,7 @@ function goPage(p){
   if(p==='alarm'||p==='settings')loadAlarm();
   if(p==='climate')loadClimate();
   if(p==='solar')loadSolar();
+  if(p==='printer')loadPrinter();
   document.querySelectorAll('button.rail-btn').forEach(x=>x.dataset.page===p?x.setAttribute('aria-current','page'):x.removeAttribute('aria-current'));
   panel.scrollTop=0; render();
 }
