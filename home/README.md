@@ -183,12 +183,15 @@ curl 'localhost:8090/api/solar/days?days=30'        # kWh per day
 
 - **Why Caddy's address** and not the Pi's: macOS Local Network privacy blocks this app from LAN hosts (see [Laundry in the rain](#laundry-in-the-rain)), but the Caddy address is this Mac's own tailnet address, and Caddy can reach the Pi. So no relay is needed.
 - **Printer tab**: state, progress, time left (the slicer's estimate minus the time printed so far), filament, nozzle, bed and fan, and a webcam picture refreshed every 10 s.
+- **Power**: choose the smart plug the printer is on, on the Printer tab. From then on that plug's power is saved each minute to `printer_power` in `data/home.db` (W; the last reading stands until the plug reports a change) and charted over 24 h, 7 days or 30 days. It's everything on that plug, not only the printer. Nothing is saved while the plug is offline, so a gap means "unknown". Each plug keeps its own history, so choosing another one and coming back loses nothing. Any device with a relay and a non-diagnostic power sensor is offered.
 - **MQTT**: published with Home Assistant discovery as the device `ender3`, so automations can use it: `ender3/sensor/<object>/state` for `status` (*Idle*, *Printing*, *Paused*, *Finished*, *Cancelled*, *Error*, *Klipper not ready*), `progress` (%), `remaining` (min, 0 when unknown), `file`, and the diagnostic `nozzle_temperature` and `bed_temperature`; `ender3/status` is `online`/`offline`.
 - **Alarm**: switch `ender3` off under **Settings → Sensors**, or turning the printer off while armed counts as a board going offline and sounds the siren.
 
 ```bash
 curl localhost:8090/api/printer                         # now
 curl localhost:8090/api/printer/snapshot -o printer.jpg  # the webcam
+curl 'localhost:8090/api/printer/power?hours=24'         # plugs to choose from, the chosen one, its power
+curl -X PUT localhost:8090/api/printer/plug -H 'content-type: application/json' -d '{"plug":"0xa4c13811270dffff/power"}'
 ```
 
 ## Laundry in the rain
@@ -260,6 +263,8 @@ Live updates are server-sent events on `/api/events`; `flush_interval -1` sends 
 | `GET /api/solar/history?hours=` | solar power over the last `hours` (default 24), at most ~720 points |
 | `GET /api/solar/days?days=` | kWh per day over the last `days` (default 30), today so far included |
 | `GET /api/printer` | the 3D printer now: `state`, `statusText`, `file`, `progress` (%), `elapsed`, `remaining` (s), `nozzle`, `bed`, `fan`, `available`; `{"configured": false}` without `PRINTER_URL` |
+| `GET /api/printer/power?hours=` | the plug the printer is on (`plug`), the `plugs` to choose from, and its power over the last `hours` (default 24), at most ~720 points |
+| `PUT /api/printer/plug` | `{"plug": "<id from plugs>"}`, or `null` for none |
 | `GET /api/printer/snapshot` | JPEG of what the printer's webcam sees now; `502` if it doesn't answer |
 | `GET /api/cameras/:cam/snapshot` | JPEG of what a Frigate camera sees now (`FRIGATE_URL`); `404` for a name that isn't a camera, `502` if Frigate doesn't answer |
 | `GET /api/laundry` | the last laundry check: `at`, `reason` (`rain` / `manual`), `ms`, `cameras` (`camera`, `label`, `laundry`, `what`), `error` |
