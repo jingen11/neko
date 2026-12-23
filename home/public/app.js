@@ -1220,7 +1220,19 @@ function outageSpans(items,from,to){
   return out;
 }
 const rainAt=t=>{const r=clim.rain;if(!r||r.hours!==clim.hours)return null;const b=r.items.find(i=>t>=i.at&&t<i.at+r.bucket);return b?b.rain>0:null;};
-/** one chart; `outage` (a UPS's charts) shades its power cuts instead of the rain */
+/** the printer's power chart: a colour per status (what printer.ts records with each reading) */
+const PRT_COLOR={Heating:'var(--warm)',Printing:'var(--accent)',Paused:'var(--co2)',Finished:'var(--ok)',Idle:'var(--off)',Cancelled:'var(--pm25)',Error:'var(--power)','Klipper not ready':'var(--light)',Offline:'var(--ink)'};
+/** spans of time the printer was in each status: [[start,end,status],...] */
+function statusSpans(items,from,to){
+  const bucket=Math.max(60_000,Math.round(clim.hours*3_600_000/720/60_000)*60_000),out=[];
+  for(const r of items){
+    if(!r.status)continue;
+    const s=Math.max(r.at,from),e=Math.min(r.at+bucket,to); if(e<=s)continue;
+    const last=out.at(-1); if(last&&s<=last[1]&&last[2]===r.status)last[1]=e; else out.push([s,e,r.status]);
+  }
+  return out;
+}
+/** one chart; `outage` (a UPS's charts) shades its power cuts instead of the rain; readings with a `status` (the printer's) are shaded by it */
 function climChart(id,key,label,unit,color,items,from,to,outage=false){
   const pts=items.filter(r=>typeof r[key]==='number');
   const head=`<div class="clim-head"><span class="label">${label}</span>`;
@@ -1241,6 +1253,7 @@ function climChart(id,key,label,unit,color,items,from,to,outage=false){
   return `<div class="clim">${head}${rainKey}<span class="clim-range mono">${fmt1(lo)}–${fmt1(hi)} ${unit}</span></div>
     <div class="clim-plot" data-clim="${esc(id)}" data-key="${key}" data-unit="${esc(unit)}" data-from="${from}" data-to="${to}" data-y0="${y0}" data-y1="${y1}"${outage?' data-outage="1"':''}>
     <svg viewBox="0 0 ${CW} ${CH}" role="img" aria-label="${esc(label)} over the last ${CLIM_RANGES[clim.hours]}: from ${fmt1(lo)} to ${fmt1(hi)} ${esc(unit)}, now ${fmt1(last[key])} ${esc(unit)}${rain.length?(outage?`; ${rain.length} power cut${rain.length>1?'s':''}`:`; rained in ${rain.length} spell${rain.length>1?'s':''}`):''}">
+      ${statusSpans(items,from,to).map(([s,e,st])=>`<rect x="${X(s).toFixed(1)}" y="${CT}" width="${(X(e)-X(s)).toFixed(1)}" height="${CH-CT-CB}" style="fill:${PRT_COLOR[st]||'var(--off)'};stroke:none" opacity=".2"/>`).join('')}
       ${rainBands}
       ${ticks.map(v=>`<line class="clim-grid" x1="${CL}" x2="${CW-CR}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}"/><text class="clim-ax" x="${CL-6}" y="${(Y(v)+3.5).toFixed(1)}" text-anchor="end">${fmtAx(v)}</text>`).join('')}
       ${xs.map((t,i)=>`<text class="clim-ax" x="${X(t).toFixed(1)}" y="${CH-4}" text-anchor="${['start','middle','end'][i]}">${fmtT(t)}</text>`).join('')}
@@ -1437,6 +1450,31 @@ async function choosePlug(sel){
   renderPanel(); loadPrinterPower();
 }
 panel.addEventListener('change',ev=>{if(ev.target.id==='prt-plug')choosePlug(ev.target);});
+/** what each status drew on average over the chart's period: also the key to its colours */
+function printerStatusHtml(list){
+  if(!list?.length)return '';
+  return `<table class="prt-st"><thead><tr><th>Status</th><th>Average</th><th>Time</th></tr></thead><tbody>${list.map(r=>
+    `<tr><td><i style="background:${PRT_COLOR[r.status]||'var(--off)'}"></i>${esc(r.status)}</td><td class="mono">${fmtW(r.power)}</td><td class="mono">${fmtDur(r.minutes*60)}</td></tr>`).join('')}</tbody></table>`;
+}
+/** kWh per hour or day as bars, under the power line; an hour or day with nothing recorded is an empty slot */
+function printerEnergyHtml(en){
+  if(!en)return '';
+  const vals=en.items.map(x=>x.kwh).filter(v=>typeof v==='number');
+  const kwh=v=>`${v.toFixed(2)} kWh`;
+  const head=`<div class="clim-head"><span class="label">Energy per ${en.by}</span><span class="clim-range mono">total ${kwh(en.total)}</span></div>`;
+  if(!vals.length)return `<div class="clim">${head}<p class="note">No readings yet. One is saved each minute.</p></div>`;
+  const max=Math.max(...vals),wh=max<1,k=wh?1000:1,unit=wh?'Wh':'kWh'; // small bars in Wh, so the axis has steps
+  const ticks=climTicks(0,Math.max(max*k*1.05,1)),y1=ticks.at(-1),slot=(CW-CL-CR)/en.items.length,Y=v=>CT+(1-v/y1)*(CH-CT-CB);
+  const lbl=t=>{const d=new Date(t);return en.by==='hour'?d.toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'}):d.toLocaleDateString(undefined,{day:'numeric',month:'short'});};
+  const last=en.items.length-1;
+  return `<div class="clim">${head}
+    <div class="sol-plot"><svg viewBox="0 0 ${CW} ${CH}" role="img" aria-label="Energy per ${en.by} in ${unit}: total ${kwh(en.total)}">
+      ${ticks.map(v=>`<line class="clim-grid" x1="${CL}" x2="${CW-CR}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}"/><text class="clim-ax" x="${CL-6}" y="${(Y(v)+3.5).toFixed(1)}" text-anchor="end">${fmtAx(v)}</text>`).join('')}
+      ${en.items.map((x,i)=>typeof x.kwh!=='number'?'':`<rect class="sol-bar prt-ebar${i===last?' today':''}" x="${(CL+i*slot+slot*.15).toFixed(1)}" y="${Y(x.kwh*k).toFixed(1)}" width="${(slot*.7).toFixed(1)}" height="${(CH-CB-Y(x.kwh*k)).toFixed(1)}" rx="1.5"><title>${lbl(x.at)}: ${wh?`${Math.round(x.kwh*1000)} Wh`:kwh(x.kwh)}${i===last?' (so far)':''}</title></rect>`).join('')}
+      ${[0,Math.floor(last/2),last].map((i,j)=>`<text class="clim-ax" x="${(CL+i*slot+slot/2).toFixed(1)}" y="${CH-4}" text-anchor="${['start','middle','end'][j]}">${lbl(en.items[i].at)}</text>`).join('')}
+    </svg></div>
+    <p class="note">Bars are in ${unit}.${en.print?` This print: ${kwh(en.print.kwh)}${en.print.partial?', since recording started partway through':' so far'}.`:''}</p></div>`;
+}
 /** the power card: which plug the printer is on, and what it drew */
 function printerPowerHtml(){
   const w=prt.power; if(!w)return '';
@@ -1449,7 +1487,9 @@ function printerPowerHtml(){
         <select class="field" id="prt-plug">${opt('','None')}${w.plugs.map(x=>opt(x.id,x.label)).join('')}${w.plug&&!cur?opt(w.plug,`${w.plug} (not found)`):''}</select></label>
       ${prt.plugErr?`<p class="note err-note" role="alert">${esc(prt.plugErr)}</p>`:''}
       ${w.plug?`<div class="tabs clim-tabs" role="group" aria-label="Time range">${Object.entries(CLIM_RANGES).map(([k,n])=>`<button data-crange="${k}" aria-pressed="${Number(k)===clim.hours}">${n}</button>`).join('')}</div>
-      ${climChart(PRT_ID,'power','Power drawn','W','var(--power)',items,from,to,true)}`
+      ${climChart(PRT_ID,'power','Power drawn','W','var(--power)',items,from,to,true)}
+      ${printerStatusHtml(w.byStatus)}
+      ${printerEnergyHtml(w.energy)}`
       :`<p class="note">${w.plugs.length?'Choose a plug to record its power every minute.':'No smart plug with a power reading found.'}</p>`}
     </article>`;
 }
@@ -1505,7 +1545,7 @@ function climHover(ev){
   g.querySelector('circle').setAttribute('cx',x);g.querySelector('circle').setAttribute('cy',y);
   const when=new Date(best.at).toLocaleString(undefined,{weekday:'short',hour:'2-digit',minute:'2-digit'});
   const wet=p.dataset.outage?null:rainAt(best.at),cut=p.dataset.outage&&typeof best.on_battery==='number'?best.on_battery>0:null;
-  tip.hidden=false; tip.innerHTML=`<b>${fmt1(best[key])} ${esc(unit)}</b> ${esc(when)}${wet===null?'':wet?' · raining':' · dry'}${cut===null?'':cut?' · on battery':' · on mains'}`;
+  tip.hidden=false; tip.innerHTML=`<b>${fmt1(best[key])} ${esc(unit)}</b> ${esc(when)}${wet===null?'':wet?' · raining':' · dry'}${cut===null?'':cut?' · on battery':' · on mains'}${best.status?` · ${esc(best.status)}`:''}`;
   const px=x/CW*box.width; tip.style.left=`${Math.min(Math.max(px,60),box.width-60)}px`;
 }
 function multiHover(p,ev,id,unit,from,to){

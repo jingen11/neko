@@ -490,6 +490,12 @@ button.tool:active img{transform:scale(.88)}
 .prt-bar i{display:block;height:100%;border-radius:4px;background:var(--accent)}
 .prt-file{overflow-wrap:anywhere}
 .prt-cam{display:block;width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:var(--r-sm);background:var(--line)}
+.prt-st{width:100%;border-collapse:collapse;font-size:13px}
+.prt-st th{font-weight:500;color:var(--muted);text-align:left;padding:4px 0}
+.prt-st td{padding:4px 0;border-top:1px solid var(--line)}
+.prt-st th:nth-child(n+2),.prt-st td:nth-child(n+2){text-align:right}
+.prt-st i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:8px;opacity:.6}
+.prt-ebar{fill:var(--power);stroke:none}
 .prt-plug{display:grid;gap:4px}
 .prt-plug select{width:100%;min-width:0;appearance:auto;text-overflow:ellipsis}
 .prt-open{display:grid;place-items:center;text-decoration:none}
