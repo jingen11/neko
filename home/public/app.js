@@ -1408,7 +1408,8 @@ function solarHtml(){
     </article>`;
 }
 /* ---------- the 3D printer (read by the server every 10 s, printer.ts) ---------- */
-const prt={now:null,error:false,loading:false,shot:0};
+const prt={now:null,error:false,loading:false,shot:0,power:null,seq:0,plugErr:null};
+const PRT_ID='__printer'; // its power history in clim.data, so the charts' hover works
 async function loadPrinter(){
   if(prt.loading)return; prt.loading=true;
   try{const r=await fetch('api/printer');if(!r.ok)throw 0;prt.now=await r.json();prt.error=false;prt.shot=Date.now();}
@@ -1416,6 +1417,42 @@ async function loadPrinter(){
   if(page==='printer')renderPanel();
 }
 setInterval(()=>{if(page==='printer'&&!document.hidden)loadPrinter();},10_000);
+/** the plugs, the chosen one and its power history, on the Climate tab's time range. Only the latest request counts: an older one may still have the previous plug or range */
+async function loadPrinterPower(){
+  const n=++prt.seq,hours=clim.hours;
+  try{
+    const r=await fetch(`api/printer/power?hours=${hours}`); if(!r.ok||n!==prt.seq)return;
+    const j=await r.json(); if(n!==prt.seq)return;
+    prt.power=j; clim.data.set(PRT_ID,{hours,items:j.items});
+  }catch{return;}
+  if(page==='printer')renderPanel();
+}
+setInterval(()=>{if(page==='printer'&&!document.hidden)loadPrinterPower();},30_000);
+async function choosePlug(sel){
+  const plug=sel.value||null; prt.plugErr=null; prt.seq++; // drop a load that's under way
+  try{
+    const r=await fetch('api/printer/plug',{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({plug})});
+    if(!r.ok)throw 0;
+  }catch{prt.plugErr="Couldn't save the plug. Try again."; sel.value=prt.power?.plug||'';}
+  renderPanel(); loadPrinterPower();
+}
+panel.addEventListener('change',ev=>{if(ev.target.id==='prt-plug')choosePlug(ev.target);});
+/** the power card: which plug the printer is on, and what it drew */
+function printerPowerHtml(){
+  const w=prt.power; if(!w)return '';
+  const cur=w.plugs.find(x=>x.id===w.plug),opt=(v,t)=>`<option value="${esc(v)}"${v===(w.plug||'')?' selected':''}>${esc(t)}</option>`;
+  const live_=live.entities.get(w.plug)?.value,now=typeof live_==='number'?live_:cur?.power;
+  const to=Date.now(),from=to-clim.hours*3_600_000,d=clim.data.get(PRT_ID),items=d?.hours===clim.hours?d.items:[];
+  return `<article class="panel-card">
+      <div class="card-head"><div><span class="label">Power</span><strong class="big">${!w.plug?'No plug chosen':cur&&!cur.available?'Plug offline':typeof now==='number'?fmtW(now):'—'}</strong></div></div>
+      <label class="prt-plug"><span class="label">Smart plug the printer is on</span>
+        <select class="field" id="prt-plug">${opt('','None')}${w.plugs.map(x=>opt(x.id,x.label)).join('')}${w.plug&&!cur?opt(w.plug,`${w.plug} (not found)`):''}</select></label>
+      ${prt.plugErr?`<p class="note err-note" role="alert">${esc(prt.plugErr)}</p>`:''}
+      ${w.plug?`<div class="tabs clim-tabs" role="group" aria-label="Time range">${Object.entries(CLIM_RANGES).map(([k,n])=>`<button data-crange="${k}" aria-pressed="${Number(k)===clim.hours}">${n}</button>`).join('')}</div>
+      ${climChart(PRT_ID,'power','Power drawn','W','var(--power)',items,from,to,true)}`
+      :`<p class="note">${w.plugs.length?'Choose a plug to record its power every minute.':'No smart plug with a power reading found.'}</p>`}
+    </article>`;
+}
 /** seconds as "19 h 32 min" or "8 min" */
 const fmtDur=s=>{if(typeof s!=='number')return '—';const m=Math.round(s/60);return m>=60?`${Math.floor(m/60)} h ${m%60} min`:`${m} min`;};
 /** the Printer tab: the print, temperatures and the webcam */
@@ -1431,7 +1468,7 @@ function printerHtml(){
   const link=`<a class="btn prt-open" href="${esc(p.url)}" target="_blank" rel="noopener">Open Mainsail</a>`;
   if(!p.available)return `${head}
     <article class="panel-card off"><div class="card-head"><div><span class="label">Printer</span><strong class="big">Offline</strong>
-      <p class="note">${p.error?`The printer isn't answering (${esc(p.error)}).`:'Waiting for the printer to answer.'}</p></div></div></article>${link}`;
+      <p class="note">${p.error?`The printer isn't answering (${esc(p.error)}).`:'Waiting for the printer to answer.'}</p></div></div></article>${printerPowerHtml()}${link}`;
   return `${head}
     <article class="panel-card${busy?' on':' off'}">
       <div class="card-head"><div><span class="label">${esc(p.statusText)}</span><strong class="big">${busy?`${p.progress}%`:p.state==='klipper'?'Not ready':esc(p.statusText)}</strong>
@@ -1442,6 +1479,7 @@ function printerHtml(){
       ${p.file?`<p class="note">${busy?'Running for':'Took'} ${fmtDur(p.elapsed)}${used?` · ${used}${p.filamentType?` ${esc(p.filamentType)}`:''}`:''}</p>`:''}
       ${p.state==='klipper'?'':`<div class="stats">${temp('Nozzle',p.nozzle)}${temp('Bed',p.bed)}<div class="stat"><span class="label">Fan</span><strong>${p.fan??'—'}%</strong></div></div>`}
     </article>
+    ${printerPowerHtml()}
     <article class="panel-card"><span class="label">Webcam</span><img class="prt-cam" src="api/printer/snapshot?t=${prt.shot}" alt="What the printer's webcam sees now"></article>
     ${link}`;
 }
@@ -1449,7 +1487,7 @@ function printerHtml(){
 panel.addEventListener('click',ev=>{
   const b=ev.target.closest('[data-crange]'); if(!b)return;
   clim.hours=Number(b.dataset.crange); try{localStorage.setItem('climate-hours',clim.hours);}catch{}
-  renderPanel(); if(page==='solar')loadSolar(); else loadClimate();
+  renderPanel(); if(page==='solar')loadSolar(); else if(page==='printer')loadPrinterPower(); else loadClimate();
 });
 function climHover(ev){
   const p=ev.target.closest?.('.clim-plot'); 
@@ -2635,7 +2673,7 @@ function goPage(p){
   if(p==='alarm'||p==='settings')loadAlarm();
   if(p==='climate')loadClimate();
   if(p==='solar')loadSolar();
-  if(p==='printer')loadPrinter();
+  if(p==='printer'){loadPrinter();loadPrinterPower();}
   document.querySelectorAll('button.rail-btn').forEach(x=>x.dataset.page===p?x.setAttribute('aria-current','page'):x.removeAttribute('aria-current'));
   panel.scrollTop=0; render();
 }

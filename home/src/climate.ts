@@ -10,7 +10,7 @@ import { config } from "./config.ts";
  * Once a minute, on the minute, every device with a temperature, humidity, CO2, light or PM2.5 sensor (not a diagnostic one:
  * a switch's own chip temperature doesn't count) gets one row with its latest values. So does a UPS (the NUT bridge in
  * ~/homesvc/nut, device `ups`, told apart by its `input_voltage` sensor): its mains voltage, power drawn, battery % and
- * whether it was on battery. Smart plugs' power and voltage aren't recorded. Zigbee sensors only
+ * whether it was on battery. Smart plugs' power and voltage aren't recorded here (printer.ts records the 3D printer's plug). Zigbee sensors only
  * report when a value changes, so a row repeats the last reading until the next one arrives.
  * Nothing is written for a device that's offline, or while the MQTT broker is down: a gap in the history means "unknown".
  */

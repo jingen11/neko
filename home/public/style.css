@@ -490,6 +490,8 @@ button.tool:active img{transform:scale(.88)}
 .prt-bar i{display:block;height:100%;border-radius:4px;background:var(--accent)}
 .prt-file{overflow-wrap:anywhere}
 .prt-cam{display:block;width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:var(--r-sm);background:var(--line)}
+.prt-plug{display:grid;gap:4px}
+.prt-plug select{width:100%;min-width:0;appearance:auto;text-overflow:ellipsis}
 .prt-open{display:grid;place-items:center;text-decoration:none}
 .stat .note{display:block;font-size:12px;margin-top:2px}
 .clim-tip{position:absolute;top:-6px;transform:translate(-50%,-100%);padding:4px 8px;border-radius:8px;background:var(--ink);color:#fff;

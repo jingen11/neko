@@ -9,7 +9,7 @@ import { isCamera, setRecording, snapshotNow, startFrigate } from "./frigate.ts"
 import { checkLaundry, lastLaundryCheck, startLaundry } from "./laundry.ts";
 import { automation, automationLogs, automations, checkCode, createAutomation, deleteAutomation, onAutomation, reference, restartAutomation, startAutomations, updateAutomation } from "./automations.ts";
 import { climateDevices, rainReadings, readings, startClimate } from "./climate.ts";
-import { printer, printerSnapshot, startPrinter } from "./printer.ts";
+import { printer, printerPower, printerSnapshot, setPrinterPlug, startPrinter } from "./printer.ts";
 import { solar, solarDays, solarReadings, startSolar } from "./solar.ts";
 
 const app = Fastify({ logger: { level: "info" } });
@@ -376,6 +376,21 @@ app.get<{ Querystring: { days?: number } }>(
 
 /** The 3D printer now (see printer.ts): what it prints, progress, time left, temperatures. {"configured": false} without PRINTER_URL. */
 app.get("/api/printer", async () => printer());
+/** The printer's power over the last `hours` (default 24), from the smart plug it's on; `plugs` are the ones to choose from. */
+app.get<{ Querystring: { hours?: number } }>(
+  "/api/printer/power",
+  { schema: { querystring: { type: "object", properties: { hours: { type: "integer", minimum: 1, maximum: 24 * 366 } } } } },
+  async (req) => printerPower(req.query.hours ?? 24),
+);
+/** Choose that plug: {"plug": "0xa4c13811270dffff/power"} (an id from `plugs`), or null for none. */
+app.put<{ Body: { plug: string | null } }>(
+  "/api/printer/plug",
+  { schema: { body: { type: "object", required: ["plug"], additionalProperties: false, properties: { plug: { type: ["string", "null"], minLength: 1, maxLength: 200 } } } } },
+  async (req, reply) => {
+    if (!setPrinterPlug(req.body.plug)) return reply.code(400).send({ error: `no smart plug "${req.body.plug}" (see plugs in GET /api/printer/power)` });
+    return { plug: req.body.plug };
+  },
+);
 /** what the printer's webcam sees right now */
 app.get("/api/printer/snapshot", async (_req, reply) => {
   if (!config.printerUrl) return reply.code(404).send({ error: "no printer set up (PRINTER_URL)" });

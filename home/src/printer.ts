@@ -1,4 +1,7 @@
-import { onConnect, publish } from "./broker.ts";
+import { mkdirSync } from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { device, entity, onConnect, publish, snapshot } from "./broker.ts";
 import { config } from "./config.ts";
 
 /**
@@ -13,6 +16,9 @@ import { config } from "./config.ts";
  * The readings are kept in memory for GET /api/printer, and published to MQTT like an ESPHome board, with Home Assistant
  * discovery, so the device list shows the printer and automations can use it:
  *   ender3/sensor/<object>/state, ender3/status online|offline
+ *
+ * The printer can't tell what it draws, but the smart plug it's on can. Which plug that is gets chosen on the Printer tab
+ * (kept in home.db), and its power is recorded once a minute from then on (printer_power).
  */
 
 const POLL_MS = 10_000;
@@ -203,6 +209,84 @@ function publishStates() {
   }
 }
 
+// ---------- power: the smart plug the printer is on, recorded each minute ----------
+
+const MINUTE = 60_000;
+mkdirSync(config.dataDir, { recursive: true });
+const db = new DatabaseSync(path.join(config.dataDir, "home.db"));
+db.exec(`
+  PRAGMA journal_mode = WAL;
+  PRAGMA busy_timeout = 5000;
+  CREATE TABLE IF NOT EXISTS printer_plug (
+    id   INTEGER PRIMARY KEY CHECK (id = 1),
+    plug TEXT NOT NULL                 -- entity id of the plug's power sensor, e.g. 0xa4c13811270dffff/power; no row: none chosen
+  );
+  CREATE TABLE IF NOT EXISTS printer_power (
+    plug  TEXT NOT NULL,               -- as printer_plug: each plug keeps its own history
+    at    INTEGER NOT NULL,            -- ms since epoch, on the minute
+    power REAL NOT NULL,               -- W
+    PRIMARY KEY (plug, at)
+  ) WITHOUT ROWID;
+`);
+const qPlug = db.prepare("SELECT plug FROM printer_plug WHERE id = 1");
+const qSetPlug = db.prepare("INSERT INTO printer_plug (id, plug) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET plug = excluded.plug");
+const qClearPlug = db.prepare("DELETE FROM printer_plug");
+const qPower = db.prepare("INSERT OR IGNORE INTO printer_power (plug, at, power) VALUES (?, ?, ?)");
+// node:sqlite binds JS numbers as REAL: the bucket is cast so `at / bucket` is integer division
+const qPowerRange = db.prepare(`
+  SELECT (at / CAST(?1 AS INTEGER)) * CAST(?1 AS INTEGER) AS t, AVG(power) AS power
+  FROM printer_power WHERE plug = ?2 AND at >= ?3 GROUP BY at / CAST(?1 AS INTEGER) ORDER BY t
+`);
+
+const chosenPlug = () => (qPlug.get() as { plug: string } | undefined)?.plug ?? null;
+
+export interface Plug {
+  /** entity id of its power sensor: the plug's Zigbee address, so a rename doesn't lose it */
+  id: string;
+  label: string;
+  /** W now */
+  power: number | null;
+  available: boolean;
+}
+
+/** Smart plugs: devices with both a relay and a (not diagnostic) power sensor. Wall switches' power is diagnostic; the UPS and inverter have no relay. */
+function plugs(): Plug[] {
+  const all = snapshot().entities;
+  const relays = new Set(all.filter((e) => e.component === "switch" && e.command && !e.setting).map((e) => e.device));
+  return all
+    .filter((e) => e.component === "sensor" && e.deviceClass === "power" && !e.diagnostic && relays.has(e.device))
+    .map((e) => {
+      const d = device(e.device);
+      return { id: e.id, label: d?.label ?? e.device, power: typeof e.value === "number" ? e.value : null, available: d?.available !== false };
+    })
+    .sort((a, b) => a.label.localeCompare(b.label));
+}
+
+/** The plugs to choose from, the chosen one, and its power over the last `hours`, averaged to at most ~720 points. */
+export function printerPower(hours: number): { hours: number; plug: string | null; plugs: Plug[]; items: { at: number; power: number }[] } {
+  const span = hours * 3_600_000;
+  const bucket = Math.max(MINUTE, Math.round(span / 720 / MINUTE) * MINUTE);
+  const plug = chosenPlug();
+  const rows = plug ? (qPowerRange.all(bucket, plug, Date.now() - span) as { t: number; power: number }[]) : [];
+  return { hours, plug, plugs: plugs(), items: rows.map((r) => ({ at: Number(r.t), power: Math.round(r.power * 10) / 10 })) };
+}
+
+/** Choose the plug (an id from `plugs`), or null for none. Recorded history is kept. False for an id that isn't a plug. */
+export function setPrinterPlug(id: string | null): boolean {
+  if (id === null) qClearPlug.run();
+  else if (plugs().some((p) => p.id === id)) qSetPlug.run(id);
+  else return false;
+  return true;
+}
+
+function samplePower(at: number) {
+  const plug = chosenPlug();
+  const e = plug ? entity(plug) : undefined;
+  // a gap means "unknown": the broker down, or the plug offline. A plug reports only changes, so its last value stands till the next
+  if (!plug || !e || !snapshot().connected || device(e.device)?.available === false) return;
+  if (typeof e.value === "number" && Number.isFinite(e.value)) qPower.run(plug, at, e.value);
+}
+
 export function startPrinter(log: { info: (m: string) => void; warn: (m: string) => void }) {
   if (!config.printerUrl) return;
   let failures = 0;
@@ -229,5 +313,15 @@ export function startPrinter(log: { info: (m: string) => void; warn: (m: string)
   onConnect(announce);
   // hourly too, in case the broker lost its retained messages
   setInterval(announce, 3_600_000);
+  const record = () => {
+    const at = Math.floor(Date.now() / MINUTE) * MINUTE;
+    try {
+      samplePower(at);
+    } catch (err) {
+      log.warn(`printer: couldn't record power: ${(err as Error).message}`);
+    }
+    setTimeout(record, at + MINUTE - Date.now() + 50);
+  };
+  setTimeout(record, MINUTE - (Date.now() % MINUTE) + 50);
   log.info(`printer: reading ${config.printerUrl} every ${POLL_MS / 1000} s`);
 }
