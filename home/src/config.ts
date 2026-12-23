@@ -65,4 +65,6 @@ export const config = {
   solarPort: Number(process.env.SOLAR_PORT ?? 6607),
   /** Modbus unit (slave) id: 0 on the inverter's own port, 1 through an SDongle */
   solarUnit: Number(process.env.SOLAR_UNIT ?? 0),
+  /** the Ender 3's Mainsail/Moonraker, through Caddy, e.g. https://printer.home.je-dev.com (printer.ts); no printer while empty */
+  printerUrl: (process.env.PRINTER_URL ?? "").replace(/\/+$/, ""),
 };

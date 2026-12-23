@@ -9,6 +9,7 @@ import { isCamera, setRecording, snapshotNow, startFrigate } from "./frigate.ts"
 import { checkLaundry, lastLaundryCheck, startLaundry } from "./laundry.ts";
 import { automation, automationLogs, automations, checkCode, createAutomation, deleteAutomation, onAutomation, reference, restartAutomation, startAutomations, updateAutomation } from "./automations.ts";
 import { climateDevices, rainReadings, readings, startClimate } from "./climate.ts";
+import { printer, printerSnapshot, startPrinter } from "./printer.ts";
 import { solar, solarDays, solarReadings, startSolar } from "./solar.ts";
 
 const app = Fastify({ logger: { level: "info" } });
@@ -373,6 +374,18 @@ app.get<{ Querystring: { days?: number } }>(
   async (req) => ({ days: req.query.days ?? 30, items: solarDays(req.query.days ?? 30) }),
 );
 
+/** The 3D printer now (see printer.ts): what it prints, progress, time left, temperatures. {"configured": false} without PRINTER_URL. */
+app.get("/api/printer", async () => printer());
+/** what the printer's webcam sees right now */
+app.get("/api/printer/snapshot", async (_req, reply) => {
+  if (!config.printerUrl) return reply.code(404).send({ error: "no printer set up (PRINTER_URL)" });
+  try {
+    return reply.type("image/jpeg").header("cache-control", "no-store").send(await printerSnapshot());
+  } catch (err) {
+    return reply.code(502).send({ error: (err as Error).message });
+  }
+});
+
 /**
  * Automations: scripts that work the house (see AUTOMATIONS.md for what a script can do).
  *   GET    /api/automations              every script, with whether it runs (state: running | stopped | error, and error)
@@ -450,6 +463,7 @@ start(app.log);
 startFrigate(app.log);
 startClimate(app.log);
 startSolar(app.log);
+startPrinter(app.log);
 startAutomations(app.log);
 startLaundry(app.log);
 // Frigate records only while the alarm is armed
