@@ -2716,6 +2716,7 @@ function goPage(p){
   if(p==='printer'){loadPrinter();loadPrinterPower();}
   document.querySelectorAll('button.rail-btn').forEach(x=>x.dataset.page===p?x.setAttribute('aria-current','page'):x.removeAttribute('aria-current'));
   panel.scrollTop=0; render();
+  if(panel.getBoundingClientRect().top<0)panel.scrollIntoView(); // on a phone the whole page scrolls: start the new page at its top
 }
 document.querySelectorAll('button.rail-btn').forEach(b=>b.onclick=()=>goPage(b.dataset.page));
 
