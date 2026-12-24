@@ -284,14 +284,17 @@ The third argument of an `on()` callback: everything in [EntityInfo](#entityinfo
 ## Examples
 
 ```js
-// Person seen while armed → front lights on (the seeded "Person lights" script)
-const ROOMS = ["porch", "living", "lobby", "dining"];
-on(cameras, true, async (seen, before, change) => {
-  if (!alarm.armed) return;
-  const off = lights(...ROOMS).filter((l) => state(l) !== true);
-  log(`person on ${change.deviceLabel}`);
-  await turnOn(off);
-});
+// Living room light on when someone's there and it's dark: when they've been in view for 2 minutes,
+// or when it has been dark for 5 minutes while they're there
+const dark = () => (state("Automation sensor/Illuminance") ?? Infinity) < 50;  // unknown = not dark
+const someone = () => state("Living room camera/Person") === true;
+function lightUp(why) {
+  if (state("Living room light") === true || !dark() || !someone()) return;
+  log(`living room light on: ${why}`);
+  turnOn("Living room light");
+}
+on("Living room camera/Person", true, { for: "2m" }, () => lightUp("someone's been here 2 min"));
+on("Automation sensor/Illuminance", (lx) => lx < 50, { for: "5m" }, () => lightUp("it got dark"));
 ```
 
 ```js
