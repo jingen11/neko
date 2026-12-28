@@ -3,7 +3,7 @@
 # Data comes over MQTT from the box's Mosquitto, like every other board here:
 #   living-room/sensor/temperature|humidity/state, zigbee2mqtt/rain_sensor (JSON "rain"),
 #   living-room/sensor/illuminance/state (auto brightness),
-#   presence-gf/binary_sensor/occupied/state (screensaver after 5 min empty).
+#   living-room/binary_sensor/occupied/state (the living-room mmWave; screensaver after 5 min empty).
 #
 # Wiring: the board's dedicated serial pads, TX and RX, top right next to USB-C (UART0; the log goes over USB):
 #   MAX3232 VCC 3V3(OUT) · GND GND · C6 TX pad (GPIO16) -> MAX3232 TTL input · C6 RX pad (GPIO17) <- MAX3232 TTL output
@@ -87,7 +87,7 @@ mqtt:
     - topic: solar/status
       then:
         - lambda: id(solar_online) = x == "online";
-    - topic: presence-gf/binary_sensor/occupied/state
+    - topic: living-room/binary_sensor/occupied/state
       then:
         # Only a change counts: the same state arrives again on every MQTT reconnect (it is retained), and
         # restarting the countdown then would keep pushing the screensaver back.
@@ -136,7 +136,7 @@ globals:
   - id: occupied
     type: bool
     initial_value: "true"
-  - id: empty_since      # millis() when the ground floor last went empty; 0 = not since boot
+  - id: empty_since      # millis() when the living room last went empty; 0 = not since boot
     type: uint32_t
     initial_value: "0"
   - id: happy_until      # millis() until which the cat is happy (someone came home)
