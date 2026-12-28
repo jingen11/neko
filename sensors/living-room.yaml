@@ -1,7 +1,9 @@
-# Living-room sensor: a Waveshare ESP32-C6-Zero-B with an SCD40 for CO2.
-# Light, temperature and humidity sensors come later, on the same I2C wires.
+# Living-room sensor: a Waveshare ESP32-C6-Zero-B with an SCD40 (CO2), an SHT41 (temperature and
+# humidity), a BH1750 (light) and an SPS30 (particles), all on the same I2C wires, plus an HMMD mmWave
+# (presence) on the TX/RX pads.
 substitutions:
   name: living-room
+  max_range_cm: "250"   # mmWave detections farther than this count as nobody there
 
 esphome:
   name: ${name}
@@ -28,7 +30,8 @@ mqtt:
 
 # I2C on the board's left edge (GP6/GP7 are pads underneath, hard to reach). Every I2C sensor shares these:
 #   VCC 3V3(OUT) · GND GND · SDA GP2 · SCL GP3
-# Addresses: SCD40 0x62 · SHT41 0x44 · BH1750 0x23.
+# Addresses: SCD40 0x62 · SHT41 0x44 · BH1750 0x23 · SPS30 0x69.
+# The SPS30 differs: its VDD is 5 V, and its SEL pin must be on GND or it talks UART instead of I2C.
 i2c:
   sda: GPIO2
   scl: GPIO3
@@ -53,3 +56,101 @@ sensor:
   - platform: bh1750
     name: Illuminance        # -> ${name}/sensor/illuminance/state  lx
     update_interval: 30s
+
+  # SPS30 at 0x69: particles. Its fan runs all the time and cleans itself weekly; the first reading takes about a minute.
+  - platform: sps30
+    pm_1_0:
+      name: PM1              # -> ${name}/sensor/pm1/state  µg/m³
+    pm_2_5:
+      name: PM2.5            # -> ${name}/sensor/pm2_5/state  µg/m³
+    pm_10_0:
+      name: PM10             # -> ${name}/sensor/pm10/state  µg/m³
+    update_interval: 30s
+
+  # mmWave distance to the detected person, pushed by the UART parser below.
+  - platform: template
+    id: distance
+    name: Distance           # -> ${name}/sensor/distance/state  cm
+    unit_of_measurement: cm
+    accuracy_decimals: 0
+    update_interval: never
+    filters:
+      - median:              # drop one-off spikes (e.g. a 27 -> 270 -> 27 jump)
+          window_size: 5
+          send_every: 1
+      - throttle_average: 1s # at most one value a second, averaged over it
+      - delta: 15            # and only when it moved 15 cm or more
+
+# HMMD 24 GHz mmWave (S3KM1110), same as the presence boards. It streams text lines ~10x a second:
+#   "ON" / "OFF"   presence
+#   "Range <cm>"   distance to the detected person, only while ON
+# Receive only: sensor TX -> the board's RX pad (GPIO17); the sensor's RX stays unconnected. The C6's boot ROM
+# prints on GPIO16 at 115200 on every start, and a sensor powering up with the board takes that as input and
+# stays silent until it is power-cycled on its own.
+uart:
+  id: mmwave_uart
+  rx_pin: GPIO17
+  baud_rate: 115200
+  rx_buffer_size: 512
+  # Keeps the last chunk received for "UART last", non-text bytes as <hex>
+  debug:
+    direction: RX
+    after:
+      delimiter: "\n"
+      timeout: 50ms
+    sequence:
+      - lambda: |-
+          std::string s;
+          char h[4];
+          for (uint8_t b : bytes) {
+            if (b >= 32 && b < 127) s += (char) b;
+            else { snprintf(h, sizeof h, "%02X", b); s += "<"; s += h; s += ">"; }
+          }
+          id(uart_last) = s.substr(0, 120);
+
+interval:
+  - interval: 100ms
+    then:
+      - lambda: |-
+          static std::string line;
+          uint8_t c;
+          while (id(mmwave_uart).available() && id(mmwave_uart).read_byte(&c)) {
+            if (c == '\n') {
+              if (!line.empty() && line.back() == '\r') line.pop_back();
+              // "ON" is always followed by a "Range" line, so presence is decided there:
+              // a person beyond max_range_cm (another room, through a wall) counts as absent.
+              if (line == "OFF") {
+                id(occupied).publish_state(false);
+              } else if (line.rfind("Range ", 0) == 0) {
+                int cm = atoi(line.c_str() + 6);
+                bool near = cm <= ${max_range_cm};
+                id(occupied).publish_state(near);
+                if (near) id(distance).publish_state(cm);
+              }
+              line.clear();
+            } else if (c != 0 && line.size() < 64) {   // skip stray NUL bytes from line glitches
+              line += (char) c;
+            }
+          }
+
+binary_sensor:
+  # mmWave presence within max_range_cm, set by the UART parser above. No PIR on this board.
+  - platform: template
+    id: occupied
+    name: Occupied           # -> ${name}/binary_sensor/occupied/state  ON | OFF
+    device_class: occupancy
+    filters:
+      - delayed_off: 5s      # a one-off far reading mustn't flip it OFF
+
+globals:
+  - id: uart_last            # the last chunk the mmWave sent, for the "UART last" diagnostic
+    type: std::string
+    restore_value: false
+
+text_sensor:
+  # What the mmWave last sent, e.g. "Range 105<0D><0A>". It stops changing when the sensor goes silent.
+  - platform: template
+    name: UART last          # -> ${name}/sensor/uart_last/state
+    entity_category: diagnostic
+    update_interval: 2s
+    lambda: return id(uart_last);
